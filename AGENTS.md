@@ -22,7 +22,6 @@ Unified payment gateway for the Labs64.IO ecosystem. Consolidates multiple Payme
 | `payment-gateway-providers/` | PSP modules | Java, Maven | — | `providers-spi/` (the SPI) + one module per PSP (`noop/`, `paypal/`, `stripe/`) |
 | `payment-gateway-fe/` | Frontend | (stub — just a justfile) | — | Placeholder |
 | `tests/` | Tests | Robot Framework | — | Module-level e2e/integration tests |
-| `examples/` | Examples | — | — | Integration examples |
 
 ## Critical guardrails
 
