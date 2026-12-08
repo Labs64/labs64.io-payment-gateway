@@ -229,6 +229,8 @@ class PaypalPaymentProviderTest {
 
         assertThatThrownBy(() -> provider.extractPaymentTransactionId(request))
                 .isInstanceOf(WebhookRejectedException.class)
+                .satisfies(ex -> assertThat(((WebhookRejectedException) ex).reason())
+                        .isEqualTo(io.labs64.paymentgateway.psp.spi.WebhookRejectionReason.PAYLOAD_INVALID))
                 .hasMessage("PayPal webhook does not contain paymentTransactionId.");
     }
 

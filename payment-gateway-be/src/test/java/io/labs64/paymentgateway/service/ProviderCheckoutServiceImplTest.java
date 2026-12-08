@@ -1,5 +1,7 @@
 package io.labs64.paymentgateway.service;
 
+import io.labs64.paymentgateway.testsupport.LogCapture;
+
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
@@ -122,14 +124,18 @@ class ProviderCheckoutServiceImplTest {
         when(provider.completeCheckout(context))
                 .thenThrow(new ProviderExecutionException(
                         io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure.UNAVAILABLE,
-                        "PayPal order capture failed."));
+                        "secret-value", new IllegalArgumentException("billing@example.com")));
         when(properties.getCheckoutFallbackRedirectUrl()).thenReturn(FALLBACK_REDIRECT);
         when(transactionService.recordProviderExecutionFailure(
                 session.getPaymentTransaction(),
                 io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure.UNAVAILABLE))
                 .thenReturn(session.getPaymentTransaction());
 
-        final URI redirect = service.complete(PROVIDER, session.getId(), Map.of("token", List.of("paypal-order")));
+        final URI redirect;
+        try (LogCapture logs = new LogCapture(ProviderCheckoutServiceImpl.class)) {
+            redirect = service.complete(PROVIDER, session.getId(), Map.of("token", List.of("paypal-order")));
+            assertThat(logs.output()).contains("UNAVAILABLE").doesNotContain("secret-value", "billing@example.com");
+        }
 
         assertThat(redirect).isEqualTo(FALLBACK_REDIRECT);
         assertThat(session.getPaymentTransaction().getStatus()).isEqualTo(PaymentTransactionStatus.PENDING);

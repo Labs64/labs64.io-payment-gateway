@@ -54,13 +54,14 @@ public class ProviderCheckoutServiceImpl implements ProviderCheckoutService {
             result = checkoutSupport(provider).completeCheckout(toContext(session, queryParams));
         } catch (ProviderValidationException ex) {
             log.warn(
-                    "Payment provider checkout completion rejected: sessionId={}, paymentTransactionId={}, provider={}, message={}",
-                    sessionId, transaction.getId(), provider, ex.getMessage());
+                    "Payment provider checkout completion rejected: sessionId={}, paymentTransactionId={}, provider={}, reason={}",
+                    sessionId, transaction.getId(), provider, ex.reason());
             return fallbackRedirect();
         } catch (ProviderExecutionException ex) {
             log.warn(
-                    "Payment provider checkout completion failed: sessionId={}, paymentTransactionId={}, provider={}, message={}",
-                    sessionId, transaction.getId(), provider, ex.getMessage(), ex);
+                    "Payment provider checkout completion failed: sessionId={}, paymentTransactionId={}, provider={}, failure={}, details={}",
+                    sessionId, transaction.getId(), provider, ex.failure(),
+                    io.labs64.paymentgateway.exception.SafeExceptionDetails.describe(ex));
             recordProviderExecutionFailure(transaction, ex);
             return fallbackRedirect();
         }
@@ -84,13 +85,14 @@ public class ProviderCheckoutServiceImpl implements ProviderCheckoutService {
             result = checkoutSupport(provider).cancelCheckout(toContext(session, queryParams));
         } catch (ProviderValidationException ex) {
             log.warn(
-                    "Payment provider checkout cancellation rejected: sessionId={}, paymentTransactionId={}, provider={}, message={}",
-                    sessionId, transaction.getId(), provider, ex.getMessage());
+                    "Payment provider checkout cancellation rejected: sessionId={}, paymentTransactionId={}, provider={}, reason={}",
+                    sessionId, transaction.getId(), provider, ex.reason());
             return fallbackRedirect();
         } catch (ProviderExecutionException ex) {
             log.warn(
-                    "Payment provider checkout cancellation failed: sessionId={}, paymentTransactionId={}, provider={}, message={}",
-                    sessionId, transaction.getId(), provider, ex.getMessage(), ex);
+                    "Payment provider checkout cancellation failed: sessionId={}, paymentTransactionId={}, provider={}, failure={}, details={}",
+                    sessionId, transaction.getId(), provider, ex.failure(),
+                    io.labs64.paymentgateway.exception.SafeExceptionDetails.describe(ex));
             recordProviderExecutionFailure(transaction, ex);
             return fallbackRedirect();
         }

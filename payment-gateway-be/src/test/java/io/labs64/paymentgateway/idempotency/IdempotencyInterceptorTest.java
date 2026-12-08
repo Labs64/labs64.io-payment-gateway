@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.labs64.paymentgateway.service.IdempotencyService;
+import io.labs64.paymentgateway.testsupport.LogCapture;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
@@ -110,6 +111,21 @@ class IdempotencyInterceptorTest {
         assertThat(response.getHeader("Location")).isEqualTo("/payments/123");
         assertThat(response.getContentAsString()).contains("payment-1");
         assertThat(response.getContentAsString()).contains("2026-06-16T12:32:49Z");
+    }
+
+    @Test
+    void replayLogsOnlyMatchedRouteAndNeverFallbackUriOrKey() throws Exception {
+        authenticate();
+        final MockHttpServletRequest request = new MockHttpServletRequest("POST", "/payments/secret-path/pay");
+        request.addHeader(IdempotencyInterceptor.IDEMPOTENCY_KEY_HEADER, "secret-key");
+        when(service.startOrReplay(any())).thenReturn(Optional.of(new IdempotencyResponse(200, new HttpHeaders(), null)));
+        try (LogCapture logs = new LogCapture(IdempotencyInterceptor.class)) {
+            interceptor.preHandle(request, new MockHttpServletResponse(), new HandlerMethod(new Handler(), "idempotent"));
+            request.setAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE, "/payments/{id}/pay");
+            interceptor.preHandle(request, new MockHttpServletResponse(), new HandlerMethod(new Handler(), "idempotent"));
+            assertThat(logs.output()).contains("route=unknown", "route=/payments/{id}/pay", "tenantId=tenant-a")
+                    .doesNotContain("secret-path", "secret-key");
+        }
     }
 
     private static MockHttpServletRequest request() {

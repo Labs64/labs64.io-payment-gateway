@@ -17,4 +17,8 @@ public record Payment(
         BillingInfo billingInfo,
         ShippingInfo shippingInfo,
         Map<String, Object> extra) {
+    @Override
+    public String toString() {
+        return "Payment[id=" + id + ", type=" + type + "]";
+    }
 }

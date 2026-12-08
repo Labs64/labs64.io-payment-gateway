@@ -12,4 +12,8 @@ public record WebhookRequest(
         String body,
         Map<String, List<String>> headers,
         Map<String, List<String>> queryParams) {
+    @Override
+    public String toString() {
+        return "WebhookRequest[redacted]";
+    }
 }

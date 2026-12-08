@@ -57,6 +57,7 @@ public class PaymentProviderEntity {
     @Column(name = "description", nullable = true)
     private String description;
 
+    @ToString.Exclude
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "config", nullable = false, columnDefinition = "jsonb")
     private Map<String, String> config;

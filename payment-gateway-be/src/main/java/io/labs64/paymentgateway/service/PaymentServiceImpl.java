@@ -219,8 +219,9 @@ public class PaymentServiceImpl implements PaymentService {
             result = executeProvider(payment, transaction, paymentProvider, provider, session, request);
         } catch (ProviderExecutionException ex) {
             log.warn(
-                    "Payment provider execution failed: paymentId={}, paymentTransactionId={}, provider={}, message={}",
-                    payment.getId(), transaction.getId(), paymentProvider.getProvider(), ex.getMessage(), ex);
+                    "Payment provider execution failed: paymentId={}, paymentTransactionId={}, provider={}, failure={}, details={}",
+                    payment.getId(), transaction.getId(), paymentProvider.getProvider(), ex.failure(),
+                    io.labs64.paymentgateway.exception.SafeExceptionDetails.describe(ex));
 
             recordProviderExecutionFailure(transaction, ex);
             return new PayPaymentResponse(payment, transaction, null);

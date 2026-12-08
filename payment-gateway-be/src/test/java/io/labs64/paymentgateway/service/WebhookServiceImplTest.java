@@ -23,6 +23,7 @@ import io.labs64.paymentgateway.psp.spi.WebhookRequest;
 import io.labs64.paymentgateway.psp.spi.WebhookRejectedException;
 import io.labs64.paymentgateway.repository.CorrelationTraceRepository;
 import io.labs64.paymentgateway.repository.PaymentTransactionRepository;
+import io.labs64.paymentgateway.testsupport.LogCapture;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -180,6 +181,24 @@ class WebhookServiceImplTest {
         assertThat(transaction.getStatus()).isEqualTo(PaymentTransactionStatus.PENDING);
         assertThat(payment.getStatus()).isEqualTo(PaymentStatus.READY);
         verify(transactionService, never()).applyResult(any(), any());
+    }
+
+    @Test
+    void webhookRejectionLogsReasonWithoutBodyOrHeaders() {
+        final PaymentEntity payment = payment(PROVIDER, PaymentStatus.READY);
+        final PaymentTransactionEntity transaction = transaction(payment, PaymentTransactionStatus.PENDING);
+        final WebhookRequest request = new WebhookRequest(PROVIDER, "secret-body",
+                Map.of("signature", java.util.List.of("secret-signature")), Map.of());
+        stubTransactionLookup(request, transaction);
+        stubMapper(payment, transaction);
+        when(paymentProvider.provider()).thenReturn(PROVIDER);
+        when(paymentProvider.handleWebhook(any())).thenThrow(new WebhookRejectedException(
+                io.labs64.paymentgateway.psp.spi.WebhookRejectionReason.SIGNATURE_INVALID, "secret-body"));
+        try (LogCapture logs = new LogCapture(org.slf4j.Logger.ROOT_LOGGER_NAME)) {
+            assertThatThrownBy(() -> service.processWebhook(request)).isInstanceOf(WebhookRejectedException.class);
+            assertThat(logs.output()).contains("provider=noop", "SIGNATURE_INVALID", transaction.getId().toString())
+                    .doesNotContain("secret-body", "secret-signature");
+        }
     }
 
     private void stubTransactionLookup(final WebhookRequest request, final PaymentTransactionEntity transaction) {

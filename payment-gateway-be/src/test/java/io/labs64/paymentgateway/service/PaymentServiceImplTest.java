@@ -1,5 +1,7 @@
 package io.labs64.paymentgateway.service;
 
+import io.labs64.paymentgateway.testsupport.LogCapture;
+
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -343,12 +345,16 @@ class PaymentServiceImplTest {
                 null)).thenReturn(context);
         when(pspProvider.execute(context)).thenThrow(new ProviderExecutionException(
                 io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure.UNAVAILABLE,
-                "PayPal order creation failed."));
+                "secret-value", new IllegalArgumentException("billing@example.com")));
         when(transactionService.recordProviderExecutionFailure(
                 transaction,
                 io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure.UNAVAILABLE)).thenReturn(transaction);
 
-        final PayPaymentResponse response = service.pay(TENANT_ID, payment.getId());
+        final PayPaymentResponse response;
+        try (LogCapture logs = new LogCapture(PaymentServiceImpl.class)) {
+            response = service.pay(TENANT_ID, payment.getId());
+            assertThat(logs.output()).contains("UNAVAILABLE").doesNotContain("secret-value", "billing@example.com");
+        }
 
         assertThat(response.transaction().getStatus()).isEqualTo(PaymentTransactionStatus.PENDING);
         assertThat(response.nextAction()).isNull();

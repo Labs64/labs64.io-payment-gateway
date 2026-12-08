@@ -73,6 +73,8 @@ class StripePaymentProviderTest {
                 "secretKey", "invalid",
                 "webhookSecret", WEBHOOK_SECRET)))
                 .isInstanceOf(ProviderValidationException.class)
+                .satisfies(ex -> assertThat(((ProviderValidationException) ex).reason())
+                        .isEqualTo(io.labs64.paymentgateway.psp.spi.ProviderValidationReason.CONFIG_INVALID))
                 .hasMessageContaining("secretKey");
     }
 
@@ -176,6 +178,8 @@ class StripePaymentProviderTest {
         assertThatThrownBy(() -> provider.handleWebhook(
                 context(transactionId, request(payload, "t=1,v1=invalid"))))
                 .isInstanceOf(WebhookRejectedException.class)
+                .satisfies(ex -> assertThat(((WebhookRejectedException) ex).reason())
+                        .isEqualTo(io.labs64.paymentgateway.psp.spi.WebhookRejectionReason.SIGNATURE_INVALID))
                 .hasMessage("Stripe webhook verification failed.");
     }
 
