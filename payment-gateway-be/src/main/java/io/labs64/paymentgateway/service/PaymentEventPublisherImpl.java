@@ -7,6 +7,8 @@ import io.labs64.paymentgateway.event.payment.PaymentEventMapper;
 import io.labs64.paymentgateway.event.payment.PaymentEventType;
 import io.labs64.paymentgateway.integration.auditflow.AuditFlowProperties;
 import io.labs64.paymentgateway.integration.auditflow.AuditFlowPublisher;
+import io.labs64.auditflow.client.exception.AuditFlowException;
+import io.labs64.paymentgateway.exception.SafeExceptionDetails;
 import lombok.extern.slf4j.Slf4j;
 
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -57,10 +59,11 @@ public class PaymentEventPublisherImpl implements PaymentEventPublisher {
         try {
             auditFlowPublisher.publish(paymentEvent.auditEvent());
         } catch (RuntimeException exception) {
-            log.error("AuditFlow event delivery failed | eventId={}, eventType={}",
+            log.error("AuditFlow event delivery failed | eventId={}, eventType={}, status={}, details={}",
                     paymentEvent.auditEvent().getEventId(),
                     paymentEvent.auditEvent().getEventType(),
-                    exception);
+                    exception instanceof AuditFlowException auditException ? auditException.statusCode() : null,
+                    SafeExceptionDetails.describe(exception));
         }
     }
 

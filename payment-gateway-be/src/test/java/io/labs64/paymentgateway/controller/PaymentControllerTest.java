@@ -8,6 +8,7 @@ import java.util.UUID;
 
 import io.labs64.authcontext.core.AuthContext;
 import io.labs64.paymentgateway.entity.PaymentEntity;
+import io.labs64.paymentgateway.testsupport.LogCapture;
 import io.labs64.paymentgateway.entity.PaymentProviderEntity;
 import io.labs64.paymentgateway.entity.PaymentTransactionEntity;
 import io.labs64.paymentgateway.mapper.PaymentMapper;
@@ -89,7 +90,12 @@ class PaymentControllerTest {
         when(service.create(TENANT_ID, PAYMENT_PROVIDER_ID, mapped)).thenReturn(saved);
         when(paymentMapper.toDto(saved)).thenReturn(dto);
 
-        final ResponseEntity<Payment> result = controller.createPayment(request);
+        final ResponseEntity<Payment> result;
+        try (LogCapture logs = new LogCapture(PaymentController.class)) {
+            result = controller.createPayment(request);
+            assertThat(logs.output()).contains("Payment create requested")
+                    .doesNotContain("customer@example.com", "123 Example Street");
+        }
 
         assertThat(result.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         assertThat(result.getBody()).isSameAs(dto);
@@ -168,7 +174,7 @@ class PaymentControllerTest {
                 .grossAmount(3000L);
         return new CreatePaymentRequest().paymentProviderId(PAYMENT_PROVIDER_ID)
                 .purchaseOrder(purchaseOrder)
-                .billingInfo(new BillingInfo().email("customer@example.com"));
+                .billingInfo(new BillingInfo().email("customer@example.com").address1("123 Example Street"));
     }
 
     private static PaymentEntity payment() {

@@ -7,4 +7,8 @@ public record ProviderConfig(
         Map<String, String> config,
         String name,
         String description) {
+    @Override
+    public String toString() {
+        return "ProviderConfig[config=redacted]";
+    }
 }

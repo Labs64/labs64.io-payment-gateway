@@ -70,9 +70,11 @@ import io.labs64.paymentgateway.psp.spi.ProviderConfigSupport;
 import io.labs64.paymentgateway.psp.spi.ProviderExecutionException;
 import io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure;
 import io.labs64.paymentgateway.psp.spi.ProviderValidationException;
+import io.labs64.paymentgateway.psp.spi.ProviderValidationReason;
 import io.labs64.paymentgateway.psp.spi.ProviderWebhookSupport;
 import io.labs64.paymentgateway.psp.spi.StatusDetails;
 import io.labs64.paymentgateway.psp.spi.WebhookRejectedException;
+import io.labs64.paymentgateway.psp.spi.WebhookRejectionReason;
 import io.labs64.paymentgateway.psp.spi.WebhookRequest;
 import org.apache.commons.lang3.StringUtils;
 
@@ -154,7 +156,7 @@ public class PaypalPaymentProvider implements PaymentProvider, ProviderConfigSup
     public void validateConfig(final Map<String, String> config) {
         final String environment = normalizedEnvironment(config.get(ENVIRONMENT));
         if (!SANDBOX.equals(environment) && !LIVE.equals(environment)) {
-            throw new ProviderValidationException("PayPal environment must be either sandbox or live.");
+            throw new ProviderValidationException(ProviderValidationReason.CONFIG_INVALID, "PayPal environment must be either sandbox or live.");
         }
     }
 
@@ -179,7 +181,7 @@ public class PaypalPaymentProvider implements PaymentProvider, ProviderConfigSup
     @Override
     public PaymentResult execute(final PaymentContext context) {
         if (context.checkout() == null) {
-            throw new ProviderValidationException("PayPal checkout session is required.");
+            throw new ProviderValidationException(ProviderValidationReason.CHECKOUT_INVALID, "PayPal checkout session is required.");
         }
 
         final Order order = createOrder(context);
@@ -229,7 +231,7 @@ public class PaypalPaymentProvider implements PaymentProvider, ProviderConfigSup
         } catch (WebhookRejectedException ex) {
             throw ex;
         } catch (RuntimeException ex) {
-            throw new WebhookRejectedException("PayPal webhook payload is invalid.", ex);
+            throw new WebhookRejectedException(WebhookRejectionReason.PAYLOAD_INVALID, "PayPal webhook payload is invalid.", ex);
         }
     }
 
@@ -241,7 +243,7 @@ public class PaypalPaymentProvider implements PaymentProvider, ProviderConfigSup
         final JsonObject payload = payload(context.request().body());
         final UUID verifiedTransactionId = transactionId(payload);
         if (!context.transaction().id().equals(verifiedTransactionId)) {
-            throw new WebhookRejectedException("PayPal webhook transaction does not match restored transaction.");
+            throw new WebhookRejectedException(WebhookRejectionReason.TRANSACTION_MISMATCH, "PayPal webhook transaction does not match restored transaction.");
         }
 
         final String eventType = requiredString(payload, "event_type");
@@ -381,7 +383,7 @@ public class PaypalPaymentProvider implements PaymentProvider, ProviderConfigSup
                 : BigDecimal.ZERO;
         final BigDecimal grossAmount = requirePositiveGrossAmount(purchaseOrder);
         if (itemTotal.add(taxTotal).compareTo(grossAmount) != 0) {
-            throw new ProviderValidationException("PayPal payment requires purchaseOrder items and taxAmount to match grossAmount.");
+            throw new ProviderValidationException(ProviderValidationReason.PAYMENT_INVALID, "PayPal payment requires purchaseOrder items and taxAmount to match grossAmount.");
         }
 
         final AmountBreakdown.Builder builder = new AmountBreakdown.Builder()
@@ -650,7 +652,7 @@ public class PaypalPaymentProvider implements PaymentProvider, ProviderConfigSup
                 : null;
         final Object url = payload != null ? payload.get(field) : null;
         if (!(url instanceof String stringUrl) || StringUtils.isBlank(stringUrl)) {
-            throw new ProviderValidationException("PayPal checkout session payload requires " + field + ".");
+            throw new ProviderValidationException(ProviderValidationReason.CHECKOUT_STATE_INVALID, "PayPal checkout session payload requires " + field + ".");
         }
         return new PaymentNextAction(PaymentNextActionType.REDIRECT, Map.of("url", stringUrl.trim()));
     }
@@ -661,7 +663,7 @@ public class PaypalPaymentProvider implements PaymentProvider, ProviderConfigSup
 
     private static String requireCurrency(final PurchaseOrder purchaseOrder) {
         if (purchaseOrder == null || StringUtils.isBlank(purchaseOrder.getCurrency())) {
-            throw new ProviderValidationException("PayPal payment requires purchaseOrder.currency.");
+            throw new ProviderValidationException(ProviderValidationReason.PAYMENT_INVALID, "PayPal payment requires purchaseOrder.currency.");
         }
         return PaypalMoneyConverter.normalizeCurrencyCode(purchaseOrder.getCurrency());
     }
@@ -669,29 +671,28 @@ public class PaypalPaymentProvider implements PaymentProvider, ProviderConfigSup
     private static BigDecimal requirePositiveGrossAmount(final PurchaseOrder purchaseOrder) {
         if (purchaseOrder == null || purchaseOrder.getGrossAmount() == null
                 || purchaseOrder.getGrossAmount() <= 0) {
-            throw new ProviderValidationException(
-                    "PayPal payment requires a positive purchaseOrder.grossAmount.");
+            throw new ProviderValidationException(ProviderValidationReason.PAYMENT_INVALID, "PayPal payment requires a positive purchaseOrder.grossAmount.");
         }
         return BigDecimal.valueOf(purchaseOrder.getGrossAmount());
     }
 
     private static String requireItemName(final OrderItem item) {
         if (item == null || StringUtils.isBlank(item.getName())) {
-            throw new ProviderValidationException("PayPal payment requires purchaseOrder.items[].name.");
+            throw new ProviderValidationException(ProviderValidationReason.PAYMENT_INVALID, "PayPal payment requires purchaseOrder.items[].name.");
         }
         return item.getName().trim();
     }
 
     private static BigDecimal requireItemPrice(final OrderItem item) {
         if (item == null || item.getPrice() == null) {
-            throw new ProviderValidationException("PayPal payment requires purchaseOrder.items[].price.");
+            throw new ProviderValidationException(ProviderValidationReason.PAYMENT_INVALID, "PayPal payment requires purchaseOrder.items[].price.");
         }
         return BigDecimal.valueOf(item.getPrice());
     }
 
     private static int requireItemQuantity(final OrderItem item) {
         if (item == null || item.getQuantity() == null || item.getQuantity() <= 0) {
-            throw new ProviderValidationException("PayPal payment requires purchaseOrder.items[].quantity.");
+            throw new ProviderValidationException(ProviderValidationReason.PAYMENT_INVALID, "PayPal payment requires purchaseOrder.items[].quantity.");
         }
         return item.getQuantity();
     }
@@ -713,8 +714,7 @@ public class PaypalPaymentProvider implements PaymentProvider, ProviderConfigSup
 
     private static String requireQueryParam(final ProviderCheckoutContext context, final String field) {
         return firstQueryParam(context, field)
-                .orElseThrow(() -> new ProviderValidationException(
-                        "PayPal checkout callback requires query parameter: " + field));
+                .orElseThrow(() -> new ProviderValidationException(ProviderValidationReason.CHECKOUT_INVALID, "PayPal checkout callback requires query parameter: " + field));
     }
 
     private static String requireMatchingOrderId(final ProviderCheckoutContext context) {
@@ -724,11 +724,10 @@ public class PaypalPaymentProvider implements PaymentProvider, ProviderConfigSup
                 : null;
         final Object storedValue = pspData != null ? pspData.get(ORDER_ID) : null;
         if (!(storedValue instanceof String storedOrderId) || StringUtils.isBlank(storedOrderId)) {
-            throw new ProviderValidationException("PayPal checkout transaction is missing its stored order id.");
+            throw new ProviderValidationException(ProviderValidationReason.CHECKOUT_STATE_INVALID, "PayPal checkout transaction is missing its stored order id.");
         }
         if (!callbackOrderId.equals(storedOrderId)) {
-            throw new ProviderValidationException(
-                    "PayPal checkout callback token does not match the stored order id.");
+            throw new ProviderValidationException(ProviderValidationReason.CHECKOUT_MISMATCH, "PayPal checkout callback token does not match the stored order id.");
         }
         return callbackOrderId;
     }
@@ -746,16 +745,16 @@ public class PaypalPaymentProvider implements PaymentProvider, ProviderConfigSup
 
     private static JsonObject payload(final String body) {
         if (StringUtils.isBlank(body)) {
-            throw new WebhookRejectedException("PayPal webhook payload is empty.");
+            throw new WebhookRejectedException(WebhookRejectionReason.PAYLOAD_INVALID, "PayPal webhook payload is empty.");
         }
         try {
             final JsonElement payload = JsonParser.parseString(body);
             if (!payload.isJsonObject()) {
-                throw new WebhookRejectedException("PayPal webhook payload is invalid.");
+                throw new WebhookRejectedException(WebhookRejectionReason.PAYLOAD_INVALID, "PayPal webhook payload is invalid.");
             }
             return payload.getAsJsonObject();
         } catch (JsonParseException | IllegalStateException ex) {
-            throw new WebhookRejectedException("PayPal webhook payload is invalid.", ex);
+            throw new WebhookRejectedException(WebhookRejectionReason.PAYLOAD_INVALID, "PayPal webhook payload is invalid.", ex);
         }
     }
 
@@ -766,12 +765,12 @@ public class PaypalPaymentProvider implements PaymentProvider, ProviderConfigSup
             transactionId = purchaseUnitTransactionId(resource);
         }
         if (StringUtils.isBlank(transactionId)) {
-            throw new WebhookRejectedException("PayPal webhook does not contain paymentTransactionId.");
+            throw new WebhookRejectedException(WebhookRejectionReason.PAYLOAD_INVALID, "PayPal webhook does not contain paymentTransactionId.");
         }
         try {
             return UUID.fromString(transactionId);
         } catch (IllegalArgumentException ex) {
-            throw new WebhookRejectedException("PayPal webhook contains an invalid paymentTransactionId.", ex);
+            throw new WebhookRejectedException(WebhookRejectionReason.PAYLOAD_INVALID, "PayPal webhook contains an invalid paymentTransactionId.", ex);
         }
     }
 
@@ -799,7 +798,7 @@ public class PaypalPaymentProvider implements PaymentProvider, ProviderConfigSup
             case "PAYMENT.CAPTURE.PENDING" -> PROCESSING;
             case "PAYMENT.CAPTURE.DENIED", "PAYMENT.CAPTURE.DECLINED" -> DECLINED;
             case "PAYMENT.CAPTURE.REVERSED" -> PAYMENT_FAILED;
-            default -> throw new WebhookRejectedException("Unsupported PayPal webhook event: " + eventType);
+            default -> throw new WebhookRejectedException(WebhookRejectionReason.EVENT_UNSUPPORTED, "Unsupported PayPal webhook event: " + eventType);
         };
         return new StatusDetails(code, "PayPal webhook mapped to payment status " + status + ".");
     }
@@ -812,7 +811,7 @@ public class PaypalPaymentProvider implements PaymentProvider, ProviderConfigSup
                     PaymentTransactionStatus.PENDING;
             case "PAYMENT.CAPTURE.DENIED", "PAYMENT.CAPTURE.DECLINED", "PAYMENT.CAPTURE.REVERSED" ->
                     PaymentTransactionStatus.FAILED;
-            default -> throw new WebhookRejectedException("Unsupported PayPal webhook event: " + eventType);
+            default -> throw new WebhookRejectedException(WebhookRejectionReason.EVENT_UNSUPPORTED, "Unsupported PayPal webhook event: " + eventType);
         };
     }
 
@@ -857,7 +856,7 @@ public class PaypalPaymentProvider implements PaymentProvider, ProviderConfigSup
     private static JsonObject requiredObject(final JsonObject source, final String name) {
         final JsonObject value = object(source, name);
         if (value == null) {
-            throw new WebhookRejectedException("PayPal webhook payload is missing " + name + ".");
+            throw new WebhookRejectedException(WebhookRejectionReason.PAYLOAD_INVALID, "PayPal webhook payload is missing " + name + ".");
         }
         return value;
     }
@@ -865,7 +864,7 @@ public class PaypalPaymentProvider implements PaymentProvider, ProviderConfigSup
     private static String requiredString(final JsonObject source, final String name) {
         final String value = string(source, name);
         if (StringUtils.isBlank(value)) {
-            throw new WebhookRejectedException("PayPal webhook payload is missing " + name + ".");
+            throw new WebhookRejectedException(WebhookRejectionReason.PAYLOAD_INVALID, "PayPal webhook payload is missing " + name + ".");
         }
         return value;
     }
@@ -892,7 +891,7 @@ public class PaypalPaymentProvider implements PaymentProvider, ProviderConfigSup
     private static String requireProviderConfig(final Map<String, String> config, final String name) {
         final String value = config != null ? config.get(name) : null;
         if (StringUtils.isBlank(value)) {
-            throw new ProviderValidationException("PayPal provider config requires " + name + ".");
+            throw new ProviderValidationException(ProviderValidationReason.CONFIG_INVALID, "PayPal provider config requires " + name + ".");
         }
         return value.trim();
     }
@@ -900,7 +899,7 @@ public class PaypalPaymentProvider implements PaymentProvider, ProviderConfigSup
     private static String requiredConfig(final Map<String, String> config, final String name) {
         final String value = config != null ? config.get(name) : null;
         if (StringUtils.isBlank(value)) {
-            throw new WebhookRejectedException("PayPal provider config requires " + name + ".");
+            throw new WebhookRejectedException(WebhookRejectionReason.CONFIG_INVALID, "PayPal provider config requires " + name + ".");
         }
         return value.trim();
     }
@@ -914,17 +913,17 @@ public class PaypalPaymentProvider implements PaymentProvider, ProviderConfigSup
     private static String requireAbsoluteUri(final Map<String, Object> checkout, final String field) {
         final Object value = checkout != null ? checkout.get(field) : null;
         if (!(value instanceof String stringValue) || StringUtils.isBlank(stringValue)) {
-            throw new ProviderValidationException("PayPal checkout requires " + field + ".");
+            throw new ProviderValidationException(ProviderValidationReason.CHECKOUT_INVALID, "PayPal checkout requires " + field + ".");
         }
 
         final String trimmed = stringValue.trim();
         try {
             final URI uri = new URI(trimmed);
             if (!uri.isAbsolute() || StringUtils.isBlank(uri.getScheme()) || StringUtils.isBlank(uri.getHost())) {
-                throw new ProviderValidationException("PayPal checkout " + field + " must be an absolute URL.");
+                throw new ProviderValidationException(ProviderValidationReason.CHECKOUT_INVALID, "PayPal checkout " + field + " must be an absolute URL.");
             }
         } catch (URISyntaxException ex) {
-            throw new ProviderValidationException("PayPal checkout " + field + " must be a valid URL.");
+            throw new ProviderValidationException(ProviderValidationReason.CHECKOUT_INVALID, "PayPal checkout " + field + " must be a valid URL.");
         }
 
         return trimmed;

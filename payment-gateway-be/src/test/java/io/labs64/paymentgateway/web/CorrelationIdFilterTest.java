@@ -48,6 +48,15 @@ class CorrelationIdFilterTest {
         assertThat(CorrelationContextHolder.get()).isEmpty();
     }
 
+    @Test
+    void replacesUnsafeCorrelationId() throws ServletException, IOException {
+        final MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/payments");
+        request.addHeader(CORRELATION_ID_HEADER, "billing@example.com");
+        final MockHttpServletResponse response = new MockHttpServletResponse();
+        filter.doFilter(request, response, new MockFilterChain());
+        assertThat(UUID.fromString(response.getHeader(CORRELATION_ID_HEADER))).isNotNull();
+    }
+
     private static class AssertingFilterChain extends MockFilterChain {
         private final String expectedCorrelationId;
 

@@ -1,5 +1,7 @@
 package io.labs64.paymentgateway.service;
 
+import io.labs64.paymentgateway.testsupport.LogCapture;
+
 import java.time.OffsetDateTime;
 import java.util.Map;
 import java.util.UUID;
@@ -129,11 +131,14 @@ class PaymentEventPublisherImplTest {
                 .eventType("payment.created")
                 .sourceSystem(SOURCE_SYSTEM)
                 .tenantId(TENANT_ID);
-        doThrow(new IllegalStateException("AuditFlow unavailable"))
+        doThrow(new IllegalStateException("secret-value", new RuntimeException("billing@example.com")))
                 .when(auditFlowPublisher).publish(event);
 
-        assertThatCode(() -> publisher.send(new PaymentEvent(event)))
-                .doesNotThrowAnyException();
+        try (LogCapture logs = new LogCapture(PaymentEventPublisherImpl.class)) {
+            assertThatCode(() -> publisher.send(new PaymentEvent(event))).doesNotThrowAnyException();
+            assertThat(logs.output()).contains("AuditFlow event delivery failed", "IllegalStateException")
+                    .doesNotContain("secret-value", "billing@example.com");
+        }
 
         verify(auditFlowPublisher).publish(event);
     }

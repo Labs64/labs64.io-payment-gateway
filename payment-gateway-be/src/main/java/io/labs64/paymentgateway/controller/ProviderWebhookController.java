@@ -34,8 +34,7 @@ public class ProviderWebhookController implements ProviderWebhooksApi {
     public ResponseEntity<Void> handleProviderWebhook(
             final String provider,
             final String requestBody) {
-        log.info("Provider webhook received | provider={}, correlationId={}",
-                provider, CorrelationContextHolder.get().orElse("-"));
+        log.info("Provider webhook received | correlationId={}", CorrelationContextHolder.get().orElse("-"));
 
         webhookService.processWebhook(toWebhookRequest(provider, requestBody));
         return ResponseEntity.ok().build();
