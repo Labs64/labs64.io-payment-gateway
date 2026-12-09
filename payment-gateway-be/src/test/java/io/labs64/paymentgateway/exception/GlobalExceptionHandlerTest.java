@@ -122,7 +122,9 @@ class GlobalExceptionHandlerTest {
         }
     }
 
-    private void validationTarget(final String value) { }
+    private void validationTarget(final String value) {
+        Objects.requireNonNull(value);
+    }
 
     private static void assertError(
             final ResponseEntity<ErrorResponse> response,
