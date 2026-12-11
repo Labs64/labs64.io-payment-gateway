@@ -8,33 +8,19 @@ import io.labs64.paymentgateway.config.PaymentGatewayProperties.PaymentDefinitio
 import io.labs64.paymentgateway.correlation.CorrelationEntityType;
 import io.labs64.paymentgateway.entity.PaymentEntity;
 import io.labs64.paymentgateway.entity.PaymentProviderEntity;
-import io.labs64.paymentgateway.entity.CheckoutSessionEntity;
-import io.labs64.paymentgateway.entity.PaymentTransactionEntity;
 import io.labs64.paymentgateway.exception.ConflictException;
-import io.labs64.paymentgateway.exception.PaymentNotPayableException;
-import io.labs64.paymentgateway.mapper.PaymentContextMapper;
 import io.labs64.paymentgateway.message.PaymentMessages;
 import io.labs64.paymentgateway.model.PaymentStatus;
-import io.labs64.paymentgateway.model.PaymentTransactionStatus;
-import io.labs64.paymentgateway.psp.internal.PaymentProviderRegistry;
 import io.labs64.paymentgateway.psp.spi.PaymentContext;
 import io.labs64.paymentgateway.psp.spi.PaymentExecutionRequest;
-import io.labs64.paymentgateway.psp.spi.PaymentNextAction;
-import io.labs64.paymentgateway.psp.spi.PaymentNextActionType;
 import io.labs64.paymentgateway.psp.spi.PaymentProvider;
 import io.labs64.paymentgateway.psp.spi.PaymentResult;
 import io.labs64.paymentgateway.psp.spi.ProviderExecutionException;
-import io.labs64.paymentgateway.psp.spi.ProviderValidationException;
-import io.labs64.paymentgateway.psp.spi.ProviderCheckout;
-import io.labs64.paymentgateway.psp.spi.ProviderCheckoutUrls;
-import io.labs64.paymentgateway.psp.spi.CheckoutSessionDraft;
-import io.labs64.paymentgateway.psp.spi.CheckoutPreparationContext;
-import io.labs64.paymentgateway.psp.spi.ProviderCheckoutSupport;
+import io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure;
 import io.labs64.paymentgateway.repository.PaymentRepository;
 import io.labs64.paymentgateway.service.filter.PaymentFilter;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -44,7 +30,6 @@ import org.springframework.data.domain.Pageable;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -66,25 +51,10 @@ class PaymentServiceImplTest {
     private PaymentProviderService paymentProviderService;
 
     @Mock
-    private PaymentTransactionService transactionService;
-
-    @Mock
-    private PaymentNextActionService paymentNextActionService;
-
-    @Mock
-    private CheckoutSessionService checkoutSessionService;
-
-    @Mock
-    private CheckoutCallbackUrlFactory checkoutCallbackUrlFactory;
-
-    @Mock
-    private PaymentContextMapper paymentContextMapper;
-
-    @Mock
     private PaymentDefinitionService paymentDefinitionService;
 
     @Mock
-    private PaymentProviderRegistry providerRegistry;
+    private PaymentExecutionService executionService;
 
     @Mock
     private PaymentEventPublisher paymentEventPublisher;
@@ -93,10 +63,7 @@ class PaymentServiceImplTest {
     private PaymentMessages msg;
 
     @Mock
-    private PaymentProvider pspProvider;
-
-    @Mock
-    private CheckoutCapableProvider checkoutCapableProvider;
+    private PaymentProvider provider;
 
     @InjectMocks
     private PaymentServiceImpl service;
@@ -169,211 +136,6 @@ class PaymentServiceImplTest {
     }
 
     @Test
-    void payExecutesProviderAndClosesOneTimePaymentOnSuccess() {
-        final PaymentEntity payment = payment();
-        final PaymentTransactionEntity transaction = transaction(payment);
-        final PaymentContext context = new PaymentContext(null, null, null);
-        final PaymentResult result = new PaymentResult(
-                PROVIDER,
-                io.labs64.paymentgateway.psp.spi.PaymentTransactionStatus.SUCCESS,
-                Map.of("pspReference", "ok"),
-                new io.labs64.paymentgateway.psp.spi.StatusDetails("SUCCESS", "Success"),
-                null);
-
-        when(paymentRepository.findByIdAndTenantId(payment.getId(), TENANT_ID)).thenReturn(Optional.of(payment));
-        when(transactionService.create(any(), any())).thenReturn(transaction);
-        when(paymentDefinitionService.findEnabled(PROVIDER)).thenReturn(Optional.of(definition()));
-        when(providerRegistry.getProvider(PROVIDER)).thenReturn(pspProvider);
-        when(paymentContextMapper.toContext(
-                payment,
-                transaction,
-                payment.getPaymentProvider(),
-                PaymentExecutionRequest.empty(),
-                null)).thenReturn(context);
-        when(pspProvider.execute(context)).thenReturn(result);
-
-        final PayPaymentResponse response = service.pay(TENANT_ID, payment.getId());
-
-        assertThat(response.payment()).isSameAs(payment);
-        assertThat(response.transaction()).isSameAs(transaction);
-        verify(correlationTraceService).attach(CorrelationEntityType.PAYMENT_TRANSACTION, transaction.getId());
-        verify(transactionService).applyResult(transaction, result);
-    }
-
-    @Test
-    void payCreatesCheckoutSessionForCheckoutProviderAndStoresNextActionOnSession() {
-        final PaymentEntity payment = payment();
-        final PaymentTransactionEntity transaction = transaction(payment);
-        final PaymentExecutionRequest executionRequest = new PaymentExecutionRequest(Map.of(
-                "returnUrl", "https://checkout.example/return"));
-        final CheckoutPreparationContext preparationContext = new CheckoutPreparationContext(
-                null,
-                null,
-                executionRequest);
-        final CheckoutSessionDraft draft = new CheckoutSessionDraft(executionRequest.checkout(), null);
-        final CheckoutSessionEntity session = CheckoutSessionEntity.builder()
-                .id(UUID.randomUUID())
-                .tenantId(TENANT_ID)
-                .paymentId(payment.getId())
-                .paymentTransactionId(transaction.getId())
-                .payload(draft.payload())
-                .build();
-        final ProviderCheckoutUrls checkoutUrls = new ProviderCheckoutUrls(
-                "https://gateway.example/providers/stripe/checkout-sessions/session/return",
-                "https://gateway.example/providers/stripe/checkout-sessions/session/cancel");
-        final io.labs64.paymentgateway.psp.spi.CheckoutSession providerSession =
-                new io.labs64.paymentgateway.psp.spi.CheckoutSession(
-                        session.getId(), session.getPayload(), null, null);
-        final ProviderCheckout checkout = new ProviderCheckout(providerSession, checkoutUrls);
-        final PaymentContext context = new PaymentContext(null, null, null);
-        final PaymentNextAction nextAction = new PaymentNextAction(
-                PaymentNextActionType.REDIRECT,
-                Map.of("redirectUrl", "https://paypal.example/approve"));
-
-        when(paymentRepository.findByIdAndTenantId(payment.getId(), TENANT_ID)).thenReturn(Optional.of(payment));
-        when(transactionService.create(any(), any())).thenReturn(transaction);
-        when(paymentDefinitionService.findEnabled(PROVIDER)).thenReturn(Optional.of(definition()));
-        when(providerRegistry.getProvider(PROVIDER)).thenReturn(checkoutCapableProvider);
-        when(paymentContextMapper.toCheckoutPreparationContext(payment, payment.getPaymentProvider(), executionRequest))
-                .thenReturn(preparationContext);
-        when(checkoutCapableProvider.prepareCheckoutSession(preparationContext)).thenReturn(Optional.of(draft));
-        when(checkoutSessionService.create(transaction, draft.payload(), draft.expiresAt())).thenReturn(session);
-        when(paymentContextMapper.toCheckoutSession(session)).thenReturn(providerSession);
-        when(checkoutCallbackUrlFactory.create(PROVIDER, session.getId())).thenReturn(checkoutUrls);
-        when(paymentContextMapper.toContext(
-                payment, transaction, payment.getPaymentProvider(), executionRequest, checkout))
-                .thenReturn(context);
-        final PaymentResult result = new PaymentResult(
-                PROVIDER,
-                io.labs64.paymentgateway.psp.spi.PaymentTransactionStatus.PENDING,
-                Map.of("orderId", "paypal-order"),
-                null,
-                nextAction);
-        when(checkoutCapableProvider.execute(context)).thenReturn(result);
-
-        final PayPaymentResponse response = service.pay(TENANT_ID, payment.getId(), executionRequest);
-
-        assertThat(response.nextAction()).isSameAs(nextAction);
-        verify(transactionService).applyResult(transaction, result);
-        verify(checkoutSessionService).create(transaction, draft.payload(), draft.expiresAt());
-        verify(checkoutSessionService).updateNextAction(
-                eq(TENANT_ID),
-                eq(session.getId()),
-                eq(Map.of("type", "REDIRECT", "details", Map.of("redirectUrl", "https://paypal.example/approve"))));
-        verify(paymentNextActionService, never()).create(any(), any());
-    }
-
-    @Test
-    void payRejectsDisabledProviderBeforeCreatingTransaction() {
-        final PaymentEntity payment = payment();
-
-        when(paymentRepository.findByIdAndTenantId(payment.getId(), TENANT_ID)).thenReturn(Optional.of(payment));
-        when(paymentDefinitionService.findEnabled(PROVIDER)).thenReturn(Optional.empty());
-        when(msg.providerDisabled(PROVIDER)).thenReturn("disabled");
-
-        assertThatThrownBy(() -> service.pay(TENANT_ID, payment.getId()))
-                .isInstanceOf(PaymentNotPayableException.class)
-                .hasMessage("disabled");
-
-        verify(transactionService, never()).create(any(), any());
-        verify(providerRegistry, never()).getProvider(any());
-        verify(paymentEventPublisher, never()).publishFinalized(any(), any());
-    }
-
-    @Test
-    void payRejectsInactiveProviderBeforeCreatingTransaction() {
-        final PaymentEntity payment = payment();
-        payment.setPaymentProvider(paymentProvider(false));
-
-        when(paymentRepository.findByIdAndTenantId(payment.getId(), TENANT_ID)).thenReturn(Optional.of(payment));
-        when(msg.inactivePaymentProvider(PROVIDER)).thenReturn("inactive");
-
-        assertThatThrownBy(() -> service.pay(TENANT_ID, payment.getId()))
-                .isInstanceOf(PaymentNotPayableException.class)
-                .hasMessage("inactive");
-
-        verify(transactionService, never()).create(any(), any());
-        verify(paymentDefinitionService, never()).findEnabled(any());
-        verify(providerRegistry, never()).getProvider(any());
-        verify(paymentEventPublisher, never()).publishFinalized(any(), any());
-    }
-
-    @Test
-    void payRejectsInvalidCheckoutRequestBeforeCreatingTransaction() {
-        final PaymentEntity payment = payment();
-        final PaymentExecutionRequest executionRequest = new PaymentExecutionRequest(Map.of(
-                "cancelUrl", "https://checkout.example/cancel"));
-        final CheckoutPreparationContext preparationContext = new CheckoutPreparationContext(
-                null,
-                null,
-                executionRequest);
-        when(paymentRepository.findByIdAndTenantId(payment.getId(), TENANT_ID)).thenReturn(Optional.of(payment));
-        when(paymentDefinitionService.findEnabled(PROVIDER)).thenReturn(Optional.of(definition()));
-        when(providerRegistry.getProvider(PROVIDER)).thenReturn(checkoutCapableProvider);
-        when(paymentContextMapper.toCheckoutPreparationContext(
-                payment, payment.getPaymentProvider(), executionRequest)).thenReturn(preparationContext);
-        when(checkoutCapableProvider.prepareCheckoutSession(preparationContext))
-                .thenThrow(new ProviderValidationException("Stripe checkout requires returnUrl."));
-
-        assertThatThrownBy(() -> service.pay(TENANT_ID, payment.getId(), executionRequest))
-                .isInstanceOf(ProviderValidationException.class)
-                .hasMessage("Stripe checkout requires returnUrl.");
-
-        verify(transactionService, never()).create(any(), any());
-        verify(correlationTraceService, never()).attach(any(), any());
-        verify(checkoutSessionService, never()).create(any(), any(), any());
-        verify(checkoutCapableProvider, never()).execute(any());
-    }
-
-    @Test
-    void payLeavesTransactionPendingWhenProviderExecutionHasNoDefinitiveResult() {
-        final PaymentEntity payment = payment();
-        final PaymentTransactionEntity transaction = transaction(payment);
-        final PaymentContext context = new PaymentContext(null, null, null);
-
-        when(paymentRepository.findByIdAndTenantId(payment.getId(), TENANT_ID)).thenReturn(Optional.of(payment));
-        when(transactionService.create(any(), any())).thenReturn(transaction);
-        when(paymentDefinitionService.findEnabled(PROVIDER)).thenReturn(Optional.of(definition()));
-        when(providerRegistry.getProvider(PROVIDER)).thenReturn(pspProvider);
-        when(paymentContextMapper.toContext(
-                payment,
-                transaction,
-                payment.getPaymentProvider(),
-                PaymentExecutionRequest.empty(),
-                null)).thenReturn(context);
-        when(pspProvider.execute(context)).thenThrow(new ProviderExecutionException(
-                io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure.UNAVAILABLE,
-                "PayPal order creation failed."));
-        when(transactionService.recordProviderExecutionFailure(
-                transaction,
-                io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure.UNAVAILABLE)).thenReturn(transaction);
-
-        final PayPaymentResponse response = service.pay(TENANT_ID, payment.getId());
-
-        assertThat(response.transaction().getStatus()).isEqualTo(PaymentTransactionStatus.PENDING);
-        assertThat(response.nextAction()).isNull();
-        assertThat(payment.getStatus()).isEqualTo(PaymentStatus.READY);
-        verify(transactionService).recordProviderExecutionFailure(
-                transaction, io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure.UNAVAILABLE);
-        verify(paymentEventPublisher, never()).publishFinalized(any(), any());
-        verify(paymentEventPublisher, never()).publishClosed(any(), any());
-        verify(paymentNextActionService, never()).create(any(), any());
-    }
-
-    @Test
-    void payRejectsNotReadyPaymentBeforeCreatingTransaction() {
-        final PaymentEntity payment = payment();
-        payment.setStatus(PaymentStatus.CLOSED);
-        when(paymentRepository.findByIdAndTenantId(payment.getId(), TENANT_ID)).thenReturn(Optional.of(payment));
-        when(msg.notPayable(payment.getId())).thenReturn("not payable");
-
-        assertThatThrownBy(() -> service.pay(TENANT_ID, payment.getId()))
-                .isInstanceOf(PaymentNotPayableException.class);
-
-        verify(transactionService, never()).create(any(), any());
-    }
-
-    @Test
     void updateRejectsRecurringPaymentWhenDefinitionDisallowsIt() {
         final PaymentEntity payment = payment();
         when(paymentRepository.findByIdAndTenantId(payment.getId(), TENANT_ID)).thenReturn(Optional.of(payment));
@@ -401,7 +163,7 @@ class PaymentServiceImplTest {
     @Test
     void closeSetsClosedStatusAndPublishesClosedEvent() {
         final PaymentEntity payment = payment();
-        when(paymentRepository.findByIdAndTenantId(payment.getId(), TENANT_ID)).thenReturn(Optional.of(payment));
+        when(paymentRepository.findByIdAndTenantIdForUpdate(payment.getId(), TENANT_ID)).thenReturn(Optional.of(payment));
 
         final PaymentEntity result = service.close(TENANT_ID, payment.getId());
 
@@ -410,35 +172,66 @@ class PaymentServiceImplTest {
     }
 
     @Test
-    void createPendingTransactionUsesTenantAndPayment() {
-        final PaymentEntity payment = payment();
-        final PaymentTransactionEntity transaction = transaction(payment);
+    void payDelegatesPreparationAndCompletionAroundProviderCall() {
+        final UUID paymentId = UUID.randomUUID();
         final PaymentContext context = new PaymentContext(null, null, null);
-        final PaymentResult result = new PaymentResult(
-                PROVIDER,
-                io.labs64.paymentgateway.psp.spi.PaymentTransactionStatus.PENDING,
-                Map.of(),
-                null,
-                null);
-        when(paymentRepository.findByIdAndTenantId(payment.getId(), TENANT_ID)).thenReturn(Optional.of(payment));
-        when(transactionService.create(any(), any())).thenReturn(transaction);
-        when(paymentDefinitionService.findEnabled(PROVIDER)).thenReturn(Optional.of(definition()));
-        when(providerRegistry.getProvider(PROVIDER)).thenReturn(pspProvider);
-        when(paymentContextMapper.toContext(
-                payment,
-                transaction,
-                payment.getPaymentProvider(),
-                PaymentExecutionRequest.empty(),
-                null)).thenReturn(context);
-        when(pspProvider.execute(context)).thenReturn(result);
+        final PaymentExecutionService.PreparedAttempt attempt = new PaymentExecutionService.PreparedAttempt(
+                TENANT_ID, paymentId, UUID.randomUUID(), 0L, UUID.randomUUID(), provider, context);
+        final PaymentResult result = new PaymentResult(PROVIDER,
+                io.labs64.paymentgateway.psp.spi.PaymentTransactionStatus.PENDING, Map.of(), null, null);
+        final PayPaymentResponse expected = new PayPaymentResponse(payment(), null, null);
+        when(executionService.prepare(TENANT_ID, paymentId, PaymentExecutionRequest.empty())).thenReturn(attempt);
+        when(provider.execute(context)).thenReturn(result);
+        when(executionService.complete(attempt, result)).thenReturn(expected);
 
-        service.pay(TENANT_ID, payment.getId());
+        assertThat(service.pay(TENANT_ID, paymentId)).isSameAs(expected);
 
-        final ArgumentCaptor<PaymentTransactionEntity> captor = ArgumentCaptor.forClass(PaymentTransactionEntity.class);
-        verify(transactionService).create(eq(TENANT_ID), captor.capture());
-        assertThat(captor.getValue().getTenantId()).isEqualTo(TENANT_ID);
-        assertThat(captor.getValue().getPayment()).isSameAs(payment);
-        assertThat(captor.getValue().getStatus()).isEqualTo(PaymentTransactionStatus.PENDING);
+        final org.mockito.InOrder order = org.mockito.Mockito.inOrder(executionService, provider);
+        order.verify(executionService).prepare(TENANT_ID, paymentId, PaymentExecutionRequest.empty());
+        order.verify(provider).execute(context);
+        order.verify(executionService).complete(attempt, result);
+        verify(executionService, never()).recordFailure(any(), any());
+    }
+
+    @Test
+    void payDelegatesTechnicalFailureWithoutCompletingAttempt() {
+        final UUID paymentId = UUID.randomUUID();
+        final PaymentContext context = new PaymentContext(null, null, null);
+        final PaymentExecutionService.PreparedAttempt attempt = new PaymentExecutionService.PreparedAttempt(
+                TENANT_ID, paymentId, UUID.randomUUID(), 0L, UUID.randomUUID(), provider, context);
+        final PayPaymentResponse expected = new PayPaymentResponse(payment(), null, null);
+        when(executionService.prepare(TENANT_ID, paymentId, PaymentExecutionRequest.empty())).thenReturn(attempt);
+        when(provider.execute(context)).thenThrow(new ProviderExecutionException(
+                ProviderExecutionFailure.UNAVAILABLE, "Provider unavailable"));
+        when(executionService.recordFailure(attempt, ProviderExecutionFailure.UNAVAILABLE)).thenReturn(expected);
+
+        assertThat(service.pay(TENANT_ID, paymentId, null)).isSameAs(expected);
+
+        verify(executionService).recordFailure(attempt, ProviderExecutionFailure.UNAVAILABLE);
+        verify(executionService, never()).complete(any(), any());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void unexpectedAdapterFailureReleasesOwnLeaseAndPreservesOriginalError(final boolean cleanupFails) {
+        final UUID paymentId = UUID.randomUUID();
+        final PaymentContext context = new PaymentContext(null, null, null);
+        final PaymentExecutionService.PreparedAttempt attempt = new PaymentExecutionService.PreparedAttempt(
+                TENANT_ID, paymentId, UUID.randomUUID(), 0L, UUID.randomUUID(), provider, context);
+        final IllegalStateException original = new IllegalStateException("Unexpected adapter failure");
+        final IllegalStateException cleanupFailure = new IllegalStateException("Database unavailable");
+        when(executionService.prepare(TENANT_ID, paymentId, PaymentExecutionRequest.empty())).thenReturn(attempt);
+        when(provider.execute(context)).thenThrow(original);
+        if (cleanupFails) {
+            org.mockito.Mockito.doThrow(cleanupFailure).when(executionService).releaseExecution(attempt);
+        }
+
+        assertThatThrownBy(() -> service.pay(TENANT_ID, paymentId)).isSameAs(original);
+
+        verify(executionService).releaseExecution(attempt);
+        verify(executionService, never()).recordFailure(any(), any());
+        verify(executionService, never()).complete(any(), any());
+        assertThat(original.getSuppressed()).containsExactly(cleanupFails ? new Throwable[]{cleanupFailure} : new Throwable[]{});
     }
 
     private static PaymentEntity payment() {
@@ -460,22 +253,10 @@ class PaymentServiceImplTest {
                 .build();
     }
 
-    private static PaymentTransactionEntity transaction(final PaymentEntity payment) {
-        return PaymentTransactionEntity.builder()
-                .id(UUID.randomUUID())
-                .tenantId(TENANT_ID)
-                .payment(payment)
-                .status(PaymentTransactionStatus.PENDING)
-                .build();
-    }
-
     private static PaymentDefinition definition() {
         final PaymentDefinition definition = new PaymentDefinition();
         definition.setProvider(PROVIDER);
         definition.setEnabled(true);
         return definition;
-    }
-
-    private interface CheckoutCapableProvider extends PaymentProvider, ProviderCheckoutSupport {
     }
 }

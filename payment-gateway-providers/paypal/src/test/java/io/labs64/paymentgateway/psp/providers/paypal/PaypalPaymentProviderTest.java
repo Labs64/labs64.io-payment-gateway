@@ -184,12 +184,13 @@ class PaypalPaymentProviderTest {
     }
 
     @Test
-    void cancelCheckoutReturnsRedirectToStoredCancelUrl() {
+    void cancelCheckoutKeepsAttemptPendingAndRedirectsToStoredCancelUrl() {
         final ProviderCheckoutContext context = callbackContext("paypal-order", "paypal-order");
 
         final PaymentResult result = provider.cancelCheckout(context);
 
-        assertThat(result.status()).isEqualTo(PaymentTransactionStatus.FAILED);
+        assertThat(result.status()).isEqualTo(PaymentTransactionStatus.PENDING);
+        assertThat(result.pspData()).isEqualTo(context.transaction().pspData());
         assertThat(result.nextAction().type()).isEqualTo(PaymentNextActionType.REDIRECT);
         assertThat(result.nextAction().details()).containsEntry("url", "https://checkout.example.com/payment/cancel");
     }
@@ -282,6 +283,61 @@ class PaypalPaymentProviderTest {
 
         assertThat(result.status()).isEqualTo(PaymentTransactionStatus.PENDING);
         assertThat(result.statusDetails().code()).isEqualTo("PROCESSING");
+    }
+
+    @Test
+    void pendingWebhookWithoutRelatedOrderKeepsKnownOrderIdButDropsOldErrors() {
+        final UUID transactionId = UUID.randomUUID();
+        final PaypalPaymentProvider webhookProvider = new PaypalPaymentProvider(CLIENT_FACTORY,
+                (client, webhookId, request) -> { });
+        final WebhookRequest request = webhookRequest("""
+                {"id":"WH-PENDING","event_type":"PAYMENT.CAPTURE.PENDING",
+                 "resource":{"id":"CAPTURE-1","status":"PENDING","invoice_id":"%s"}}
+                """.formatted(transactionId));
+        final PaymentWebhookContext original = webhookContext(transactionId, request);
+        final PaymentWebhookContext context = new PaymentWebhookContext(
+                new PaymentTransaction(transactionId, PaymentTransactionStatus.PENDING,
+                        Map.of("orderId", "ORDER-1", "error", "old refusal", "status", "FAILED")),
+                original.provider(), request);
+
+        final PaymentWebhookResult result = webhookProvider.handleWebhook(context);
+
+        assertThat(result.pspData()).containsEntry("orderId", "ORDER-1")
+                .containsEntry("captureId", "CAPTURE-1").containsEntry("captureStatus", "PENDING")
+                .doesNotContainKeys("error", "status");
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"payload", "previous", "none"})
+    void completedOrderWebhookBuildsSnapshotWithOrderAndAvailableCaptureId(final String captureSource) {
+        final UUID transactionId = UUID.randomUUID();
+        final PaypalPaymentProvider webhookProvider = new PaypalPaymentProvider(CLIENT_FACTORY,
+                (client, webhookId, request) -> { });
+        final String payments = "payload".equals(captureSource)
+                ? ",\"payments\":{\"captures\":[{\"id\":\"CAPTURE-PAYLOAD\",\"status\":\"COMPLETED\"}]}" : "";
+        final WebhookRequest request = webhookRequest("""
+                {"id":"WH-ORDER-COMPLETED","event_type":"CHECKOUT.ORDER.COMPLETED",
+                 "resource":{"id":"ORDER-COMPLETED","status":"COMPLETED",
+                 "purchase_units":[{"invoice_id":"%s"%s}]}}
+                """.formatted(transactionId, payments));
+        final PaymentWebhookContext original = webhookContext(transactionId, request);
+        final Map<String, Object> previous = "previous".equals(captureSource)
+                ? Map.of("orderId", "ORDER-COMPLETED", "captureId", "CAPTURE-KNOWN", "error", "old error") : null;
+        final PaymentWebhookContext context = new PaymentWebhookContext(
+                new PaymentTransaction(transactionId, PaymentTransactionStatus.PENDING, previous), original.provider(), request);
+
+        final PaymentWebhookResult result = webhookProvider.handleWebhook(context);
+
+        assertThat(result.status()).isEqualTo(PaymentTransactionStatus.SUCCESS);
+        assertThat(result.pspData()).containsEntry("orderId", "ORDER-COMPLETED").doesNotContainKey("error");
+        if ("payload".equals(captureSource)) {
+            assertThat(result.pspData()).containsEntry("captureId", "CAPTURE-PAYLOAD")
+                    .containsEntry("captureStatus", "COMPLETED");
+        } else if ("previous".equals(captureSource)) {
+            assertThat(result.pspData()).containsEntry("captureId", "CAPTURE-KNOWN");
+        } else {
+            assertThat(result.pspData()).doesNotContainKey("captureId");
+        }
     }
 
     @Test

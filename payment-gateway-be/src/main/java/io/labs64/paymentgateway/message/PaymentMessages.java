@@ -10,6 +10,14 @@ import java.util.UUID;
 public class PaymentMessages {
     private final Messages msg;
 
+    public String inProgress() {
+        return msg.get("payment.in_progress");
+    }
+
+    public String activeAttemptConflict() {
+        return msg.get("payment.active_attempt_conflict");
+    }
+
     public String notFound(final UUID id) {
         return msg.get("payment.not_found", id);
     }

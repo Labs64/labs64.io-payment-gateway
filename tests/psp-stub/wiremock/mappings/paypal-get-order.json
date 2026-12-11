@@ -1,0 +1,24 @@
+{
+  "name": "PayPal - get order",
+  "request": {
+    "method": "GET",
+    "urlPath": "/v2/checkout/orders/PAYPAL-ORDER-PSP-STUB"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "jsonBody": {
+      "id": "PAYPAL-ORDER-PSP-STUB",
+      "status": "CREATED",
+      "links": [
+        {
+          "href": "https://www.sandbox.paypal.test/checkoutnow?token=PAYPAL-ORDER-PSP-STUB",
+          "rel": "approve",
+          "method": "GET"
+        }
+      ]
+    }
+  }
+}

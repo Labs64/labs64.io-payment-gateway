@@ -16,10 +16,13 @@
       "Content-Type": "application/json"
     },
     "jsonBody": {
-      "id": "cs_test_psp_stub_incomplete",
+      "id": "cs_test_psp_stub_incomplete_{{request.headers.Idempotency-Key}}",
       "object": "checkout.session",
       "payment_status": "unpaid",
       "status": "open"
-    }
+    },
+    "transformers": [
+      "response-template"
+    ]
   }
 }

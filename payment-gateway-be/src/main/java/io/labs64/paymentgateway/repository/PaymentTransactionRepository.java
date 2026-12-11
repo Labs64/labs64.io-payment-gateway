@@ -22,6 +22,9 @@ public interface PaymentTransactionRepository extends JpaRepository<PaymentTrans
 
     Optional<PaymentTransactionEntity> findByIdAndTenantId(UUID id, String tenantId);
 
+    Optional<PaymentTransactionEntity> findFirstByTenantIdAndPaymentIdAndStatusOrderByCreatedAtDesc(
+            String tenantId, UUID paymentId, PaymentTransactionStatus status);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("""
             SELECT pt

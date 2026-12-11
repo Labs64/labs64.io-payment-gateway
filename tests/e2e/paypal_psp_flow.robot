@@ -200,7 +200,7 @@ Keep PayPal browser return pending when capture result is unavailable
     PayPal Payment Should Have Status    ${payment_id}    READY
 
 Cancel PayPal browser checkout
-    [Documentation]    The public cancel callback records FAILED/CANCELLED without calling PayPal capture.
+    [Documentation]    The public cancel callback only navigates back and preserves the pending attempt without capture.
     [Tags]    payment-gateway    regression    psp-stub    paypal    checkout-cancel
     ${payment_id}    ${transaction_id}    ${pay_result}    ${return_url}    ${cancel_url}    ${checkout_session_id}=
     ...    Create Pending PayPal Payment
@@ -214,12 +214,22 @@ Cancel PayPal browser checkout
     Should Be Equal As Strings    ${response.headers}[Location]    ${PAYPAL_CANCEL_URL}?sessionId=${checkout_session_id}
     ${transaction_response}=    Get Payment Transaction    ${transaction_id}    ${PAYPAL_PSP_SESSION}
     Response Status Should Be    ${transaction_response}    200
-    Should Be Equal As Strings    ${transaction_response.json()}[status]    FAILED
-    Should Be Equal As Strings    ${transaction_response.json()}[statusDetails][code]    CANCELLED
+    Should Be Equal As Strings    ${transaction_response.json()}[status]    PENDING
+    Should Be Equal As Strings    ${transaction_response.json()}[statusDetails][code]    AWAITING_CUSTOMER
     Should Be Equal As Strings    ${transaction_response.json()}[pspData][orderId]    ${PAYPAL_ORDER_ID}
     PayPal Payment Should Have Status    ${payment_id}    READY
     PSP API Request Count Should Be    POST    ${PAYPAL_ORDERS_API_PATH}/${PAYPAL_ORDER_ID}/capture    0
     PSP API Request Count Should Be    POST    ${PAYPAL_OAUTH_API_PATH}    1
+
+    ${checkout}=    Build PayPal Checkout Request
+    ${retry_key}=    Evaluate    str(uuid.uuid4())    modules=uuid
+    ${retry}=    Pay Payment    ${payment_id}    ${PAYPAL_PSP_SESSION}    idempotency_key=${retry_key}    checkout=${checkout}
+    Response Status Should Be    ${retry}    200
+    Should Be Equal As Strings    ${retry.json()}[paymentTransaction][id]    ${transaction_id}
+    Should Be Equal    ${retry.json()}[nextAction]    ${pay_result}[nextAction]
+    PSP API Request Count Should Be    POST    ${PAYPAL_ORDERS_API_PATH}    1
+    PSP API Request Count Should Be    GET    ${PAYPAL_ORDERS_API_PATH}/${PAYPAL_ORDER_ID}    2
+    PSP API Request Count Should Be    POST    ${PAYPAL_ORDERS_API_PATH}/${PAYPAL_ORDER_ID}/capture    0
 
 Capture approved PayPal order from verified webhook
     [Documentation]    CHECKOUT.ORDER.APPROVED is verified and captures independently of the browser return.
@@ -383,6 +393,8 @@ Create Pending PayPal Payment
     ${pay_result}=    Set Variable    ${pay_response.json()}
     ${transaction_id}=    Set Variable    ${pay_result}[paymentTransaction][id]
     Should Be Equal As Strings    ${pay_result}[paymentTransaction][status]    PENDING
+    Should Be Equal As Strings    ${pay_result}[paymentTransaction][statusDetails][code]    AWAITING_CUSTOMER
+    Should Be Equal As Strings    ${pay_result}[nextAction][type]    REDIRECT
     ${order_request}=    Get Only PSP API Request    POST    ${PAYPAL_ORDERS_API_PATH}
     ${return_url}    ${cancel_url}=    PayPal Create Order Request Should Match Payment
     ...    ${order_request}

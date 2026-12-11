@@ -69,6 +69,12 @@ public class PaymentEntity {
     @Column(name = "status", nullable = false)
     private PaymentStatus status;
 
+    @Column(name = "execution_token")
+    private UUID executionToken;
+
+    @Column(name = "in_flight_until")
+    private OffsetDateTime inFlightUntil;
+
     @Column(name = "description")
     private String description;
 

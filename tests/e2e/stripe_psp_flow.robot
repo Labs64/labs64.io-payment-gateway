@@ -122,7 +122,7 @@ Complete paid Stripe browser return
 
     Transaction Should Have Status    ${transaction_id}    SUCCESS
     Payment Should Have Status    ${payment_id}    CLOSED
-    Stripe API Request Count Should Be    GET    /v1/checkout/sessions/${STRIPE_CHECKOUT_SESSION_ID}    1
+    Stripe API Request Count Should Be    GET    /v1/checkout/sessions/${STRIPE_CHECKOUT_SESSION_ID}    2
     ${confirmation}=    Get Checkout Session Confirmation    ${checkout_session_id}    ${STRIPE_PUBLIC_SESSION}
     Response Status Should Be    ${confirmation}    200
     Should Be Equal As Strings    ${confirmation.json()}[sessionId]    ${checkout_session_id}
@@ -130,7 +130,7 @@ Complete paid Stripe browser return
     Should Be Equal As Strings    ${confirmation.json()}[paymentTransaction][status]    SUCCESS
 
 Cancel Stripe browser checkout
-    [Documentation]    The public cancel callback records FAILED/CANCELLED, keeps the payment reusable, and does not retrieve Stripe state.
+    [Documentation]    The public cancel callback only navigates back; it preserves the pending attempt and its provider data.
     [Tags]    payment-gateway    regression    psp-stub    stripe    checkout-cancel
     ${payment_id}    ${transaction_id}    ${pay_result}    ${success_url}    ${cancel_url}    ${checkout_session_id}=
     ...    Create Pending Stripe Payment
@@ -143,10 +143,19 @@ Cancel Stripe browser checkout
 
     ${transaction_response}=    Get Payment Transaction    ${transaction_id}    ${STRIPE_PSP_SESSION}
     Response Status Should Be    ${transaction_response}    200
-    Should Be Equal As Strings    ${transaction_response.json()}[status]    FAILED
-    Should Be Equal As Strings    ${transaction_response.json()}[statusDetails][code]    CANCELLED
+    Should Be Equal As Strings    ${transaction_response.json()}[status]    PENDING
+    Should Be Equal As Strings    ${transaction_response.json()}[statusDetails][code]    AWAITING_CUSTOMER
     Payment Should Have Status    ${payment_id}    READY
-    Stripe API Request Count Should Be    GET    /v1/checkout/sessions/${STRIPE_CHECKOUT_SESSION_ID}    0
+    Stripe API Request Count Should Be    GET    /v1/checkout/sessions/${STRIPE_CHECKOUT_SESSION_ID}    1
+
+    ${checkout}=    Build Stripe Checkout Request
+    ${retry_key}=    Evaluate    str(uuid.uuid4())    modules=uuid
+    ${retry}=    Pay Payment    ${payment_id}    ${STRIPE_PSP_SESSION}    idempotency_key=${retry_key}    checkout=${checkout}
+    Response Status Should Be    ${retry}    200
+    Should Be Equal As Strings    ${retry.json()}[paymentTransaction][id]    ${transaction_id}
+    Should Be Equal    ${retry.json()}[nextAction]    ${pay_result}[nextAction]
+    Stripe Checkout Session Create Request Count Should Be    1
+    Stripe API Request Count Should Be    GET    /v1/checkout/sessions/${STRIPE_CHECKOUT_SESSION_ID}    2
 
 Complete unpaid browser return later from a signed Stripe webhook
     [Documentation]    An unpaid return stays PENDING, then a correctly signed completed event finalizes the transaction and payment.
@@ -256,12 +265,7 @@ Prepare Stripe PSP Stub Test
     Create Unauthenticated Payment Gateway Session    ${STRIPE_PUBLIC_SESSION}
     PSP Stub Should Be Available
     Reset PSP Stub State
-    Register PSP Stub Mapping From File
-    ...    ${STRIPE_MAPPING_DIRECTORY}/stripe-create-checkout-session.json
-    Register PSP Stub Mapping From File
-    ...    ${STRIPE_MAPPING_DIRECTORY}/stripe-create-checkout-session-error.json
-    Register PSP Stub Mapping From File
-    ...    ${STRIPE_MAPPING_DIRECTORY}/stripe-create-checkout-session-incomplete.json
+    Register PSP Stub Mappings From Directory    ${STRIPE_MAPPING_DIRECTORY}    stripe-*.json
 
 Build Stripe Checkout Request
     ${checkout}=    Create Dictionary
@@ -295,6 +299,10 @@ Create Pending Stripe Payment
     Response Status Should Be    ${pay_response}    200
     ${pay_result}=    Set Variable    ${pay_response.json()}
     ${transaction_id}=    Set Variable    ${pay_result}[paymentTransaction][id]
+    Should Be Equal As Strings    ${pay_result}[paymentTransaction][statusDetails][code]    AWAITING_CUSTOMER
+    Should Be Equal As Strings    ${pay_result}[nextAction][type]    REDIRECT
+    Set Test Variable    ${STRIPE_CHECKOUT_SESSION_ID}    cs_test_psp_stub_${transaction_id}
+    Should Be Equal As Strings    ${pay_result}[paymentTransaction][pspData][checkoutSessionId]    ${STRIPE_CHECKOUT_SESSION_ID}
     Should Be Equal As Strings    ${pay_result}[paymentTransaction][status]    PENDING
     ${stripe_request}=    Get Only Stripe Checkout Session Create Request
     ${success_url}    ${cancel_url}=    Stripe Checkout Request Should Match Payment

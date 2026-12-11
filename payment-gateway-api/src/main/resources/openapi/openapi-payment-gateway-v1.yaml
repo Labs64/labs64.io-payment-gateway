@@ -458,6 +458,12 @@ paths:
         is reserved for upstream failures for which no payment transaction response
         can be returned. PSP may require delayed completion with later webhook
         notification.
+        For a one-time payment, another pay request reuses its active transaction
+        and delegates continuation to the provider adapter. A fresh client
+        idempotency key does not force creation of a new PSP operation. Conflicting
+        checkout preparation parameters return HTTP 409. While an adapter invocation
+        for the same payment is in flight, HTTP 409 with Retry-After is returned
+        without caching that response under the client idempotency key.
       operationId: payPayment
       tags:
         - Payments
@@ -496,12 +502,34 @@ paths:
         "404":
           $ref: "#/components/responses/NotFoundError"
         "409":
-          description: Conflict — idempotency key reused or payment not payable
+          description: >-
+            Conflict — idempotency key reused, payment not payable, active attempt
+            checkout parameters differ, or another execution is currently in flight.
+            Retry-After and Cache-Control apply to the temporary in-flight conflict.
+          headers:
+            Retry-After:
+              description: Suggested retry delay in seconds for an in-flight payment execution.
+              schema:
+                type: integer
+                minimum: 1
+              example: 1
+            Cache-Control:
+              description: Prevents caching of a temporary in-flight conflict.
+              schema:
+                type: string
+              example: no-store
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
               examples:
+                paymentInProgress:
+                  summary: Another payment execution is in progress
+                  value:
+                    code: CONFLICT
+                    message: "Payment is already being processed. Please wait and try again."
+                    timestamp: "2026-02-10T12:34:56Z"
+                    traceId: "f47ac10b-58cc-4372-a567-0e02b2c3d479"
                 idempotencyConflict:
                   summary: Idempotency key conflict
                   value:
@@ -726,7 +754,11 @@ paths:
         gateway restores the checkout session, lets the provider handle the
         cancellation when needed, updates payment transaction state, and
         redirects the browser to the tenant cancel URL stored in the checkout session
-        when available.
+        when available. Browser cancellation alone does not confirm that the PSP
+        session is closed or the payment failed. Stripe and PayPal keep the attempt
+        PENDING so a subsequent pay request can continue the same PSP operation.
+        An unconfirmed browser cancellation does not overwrite transaction status
+        details or provider data.
       operationId: cancelProviderCheckoutSession
       tags:
         - ProviderCheckout
@@ -1860,9 +1892,12 @@ components:
         PENDING: non-terminal; the payment is awaiting customer/provider action or
         the PSP did not return a definitive outcome.
         SUCCESS: terminal; the PSP definitively confirmed successful payment.
-        FAILED: terminal; the PSP definitively confirmed a negative payment outcome,
-        or the customer cancelled or allowed the attempt to expire. A new retry is a
-        new payment transaction.
+        FAILED: terminal; the PSP definitively confirmed a negative payment outcome
+        or that the attempt was cancelled or expired and can no longer be paid.
+        Browser cancellation alone leaves the attempt PENDING. A new retry after
+        a definitive failure is a new payment transaction. A later verified PSP
+        confirmation of successful payment corrects FAILED to SUCCESS.
+        SUCCESS is never downgraded.
       enum:
         - PENDING
         - SUCCESS
