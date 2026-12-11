@@ -33,6 +33,11 @@ public class IdempotencyServiceImpl implements IdempotencyService {
     private final IdempotencyMessages msg;
 
     @Override
+    public void release(final IdempotencyContext context) {
+        repository.release(context);
+    }
+
+    @Override
     public Optional<IdempotencyResponse> startOrReplay(final IdempotencyContext context) {
         final StartResult result = repository.startOrReplay(context);
 

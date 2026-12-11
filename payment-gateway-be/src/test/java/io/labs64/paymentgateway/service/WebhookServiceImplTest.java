@@ -22,10 +22,11 @@ import io.labs64.paymentgateway.psp.spi.ProviderWebhookSupport;
 import io.labs64.paymentgateway.psp.spi.WebhookRequest;
 import io.labs64.paymentgateway.psp.spi.WebhookRejectedException;
 import io.labs64.paymentgateway.repository.CorrelationTraceRepository;
+import io.labs64.paymentgateway.repository.CheckoutSessionRepository;
 import io.labs64.paymentgateway.repository.PaymentTransactionRepository;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -60,8 +61,24 @@ class WebhookServiceImplTest {
     @Mock
     private WebhookCapableProvider paymentProvider;
 
-    @InjectMocks
+    @Mock
+    private CheckoutSessionRepository checkoutSessionRepository;
+
+    private final TransactionBoundaryProbe transactions = new TransactionBoundaryProbe();
     private WebhookServiceImpl service;
+
+    @BeforeEach
+    void setUpPersistenceBoundaries() {
+        final ProviderCallbackPersistenceService persistence = transactions.proxy(new ProviderCallbackPersistenceService(
+                checkoutSessionRepository, paymentTransactionRepository, correlationTraceRepository,
+                paymentContextMapper, transactionService));
+        service = transactions.proxy(new WebhookServiceImpl(providerRegistry, persistence));
+
+        org.mockito.Mockito.lenient().when(transactionService.applyResult(any(), any())).thenAnswer(invocation -> {
+            assertThat(transactions.active()).isTrue();
+            return invocation.getArgument(0);
+        });
+    }
 
     @Test
     void processWebhookDelegatesResultApplication() {
@@ -72,12 +89,17 @@ class WebhookServiceImplTest {
 
         stubTransactionLookup(request, transaction);
         stubMapper(payment, transaction);
-        when(paymentProvider.handleWebhook(any())).thenReturn(result);
+        when(paymentProvider.handleWebhook(any())).thenAnswer(invocation -> {
+            assertThat(transactions.active()).isFalse();
+            return result;
+        });
 
         final PaymentWebhookResult response = service.processWebhook(request);
 
         assertThat(response).isSameAs(result);
         verify(transactionService).applyResult(transaction, result);
+        assertThat(transactions.active()).isFalse();
+        assertThat(transactions.commits()).isEqualTo(2);
     }
 
     @Test
@@ -123,18 +145,36 @@ class WebhookServiceImplTest {
     }
 
     @Test
-    void processWebhookSkipsProviderForFailedTerminalTransaction() {
+    void processWebhookVerifiesAndAppliesLateSuccessForFailedTransaction() {
         final PaymentEntity payment = payment(PROVIDER, PaymentStatus.READY);
         final PaymentTransactionEntity transaction = transaction(payment, PaymentTransactionStatus.FAILED);
         final WebhookRequest request = request(PROVIDER);
-
+        final PaymentWebhookResult result = successfulResult();
         stubTransactionLookup(request, transaction);
+        stubMapper(payment, transaction);
+        when(paymentProvider.handleWebhook(any())).thenAnswer(invocation -> {
+            assertThat(transactions.active()).isFalse();
+            return result;
+        });
 
-        final PaymentWebhookResult response = service.processWebhook(request);
+        assertThat(service.processWebhook(request)).isSameAs(result);
 
-        assertThat(response.status()).isEqualTo(
-                io.labs64.paymentgateway.psp.spi.PaymentTransactionStatus.FAILED);
-        verify(paymentProvider, never()).handleWebhook(any());
+        verify(paymentProvider).handleWebhook(any());
+        verify(transactionService).applyResult(transaction, result);
+        assertThat(transactions.active()).isFalse();
+        assertThat(transactions.commits()).isEqualTo(2);
+    }
+
+    @Test
+    void processWebhookRejectsInvalidLateSuccessForFailedTransaction() {
+        final PaymentEntity payment = payment(PROVIDER, PaymentStatus.READY);
+        final PaymentTransactionEntity transaction = transaction(payment, PaymentTransactionStatus.FAILED);
+        final WebhookRequest request = request(PROVIDER);
+        stubTransactionLookup(request, transaction);
+        stubMapper(payment, transaction);
+        when(paymentProvider.handleWebhook(any())).thenThrow(new WebhookRejectedException("Invalid signature"));
+
+        assertThatThrownBy(() -> service.processWebhook(request)).isInstanceOf(WebhookRejectedException.class);
         verify(transactionService, never()).applyResult(any(), any());
     }
 
@@ -151,10 +191,16 @@ class WebhookServiceImplTest {
                 "Provider unavailable."));
         when(transactionService.recordProviderExecutionFailure(
                 transaction,
-                io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure.UNAVAILABLE)).thenReturn(transaction);
+                io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure.UNAVAILABLE)).thenAnswer(invocation -> {
+            assertThat(transactions.active()).isTrue();
+            return transaction;
+        });
 
         assertThatThrownBy(() -> service.processWebhook(request))
                 .isInstanceOf(ProviderExecutionException.class);
+
+        assertThat(transactions.active()).isFalse();
+        assertThat(transactions.commits()).isEqualTo(2);
 
         assertThat(transaction.getStatus()).isEqualTo(PaymentTransactionStatus.PENDING);
         verify(transactionService).recordProviderExecutionFailure(
@@ -185,7 +231,12 @@ class WebhookServiceImplTest {
     private void stubTransactionLookup(final WebhookRequest request, final PaymentTransactionEntity transaction) {
         when(providerRegistry.getProvider(request.provider())).thenReturn(paymentProvider);
         when(paymentProvider.extractPaymentTransactionId(request)).thenReturn(transaction.getId());
-        when(paymentTransactionRepository.findById(transaction.getId())).thenReturn(Optional.of(transaction));
+        when(paymentTransactionRepository.findById(transaction.getId())).thenAnswer(invocation -> {
+            assertThat(transactions.active()).isTrue();
+            return Optional.of(transaction);
+        });
+        org.mockito.Mockito.lenient().when(paymentTransactionRepository.findByIdAndTenantId(transaction.getId(), TENANT_ID))
+                .thenReturn(Optional.of(transaction));
         when(correlationTraceRepository.findFirstByEntityTypeAndEntityIdOrderByCreatedAtDesc(
                 any(CorrelationEntityType.class),
                 any(UUID.class))).thenReturn(Optional.empty());

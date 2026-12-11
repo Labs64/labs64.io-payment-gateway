@@ -1,5 +1,6 @@
 package io.labs64.paymentgateway.service;
 
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -16,6 +17,7 @@ import io.labs64.paymentgateway.exception.NotFoundException;
 import io.labs64.paymentgateway.exception.ValidationException;
 import io.labs64.paymentgateway.mapper.PaymentContextMapper;
 import io.labs64.paymentgateway.message.PaymentTransactionMessages;
+import io.labs64.paymentgateway.message.PaymentMessages;
 import io.labs64.paymentgateway.message.ProviderExecutionMessages;
 import io.labs64.paymentgateway.model.PaymentStatus;
 import io.labs64.paymentgateway.model.PaymentTransactionStatus;
@@ -24,11 +26,13 @@ import io.labs64.paymentgateway.model.StatusDetails;
 import io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure;
 import io.labs64.paymentgateway.psp.spi.ProviderResult;
 import io.labs64.paymentgateway.repository.PaymentTransactionRepository;
+import io.labs64.paymentgateway.repository.PaymentRepository;
 import io.labs64.paymentgateway.service.filter.PaymentTransactionFilter;
 import lombok.extern.slf4j.Slf4j;
 import lombok.RequiredArgsConstructor;
 
 import static io.labs64.paymentgateway.domain.PaymentTransactionStatuses.isTerminal;
+import static io.labs64.paymentgateway.psp.spi.PaymentStatusDetailCodes.PROCESSING;
 import static io.labs64.paymentgateway.psp.spi.PaymentStatusDetailCodes.PROVIDER_AUTHENTICATION_FAILED;
 import static io.labs64.paymentgateway.psp.spi.PaymentStatusDetailCodes.PROVIDER_RESPONSE_INVALID;
 import static io.labs64.paymentgateway.psp.spi.PaymentStatusDetailCodes.PROVIDER_UNAVAILABLE;
@@ -41,10 +45,14 @@ import static io.labs64.paymentgateway.psp.spi.PaymentStatusDetailCodes.PROVIDER
 @RequiredArgsConstructor
 public class PaymentTransactionServiceImpl implements PaymentTransactionService {
     private final PaymentTransactionRepository repository;
+    private final PaymentRepository paymentRepository;
     private final PaymentTransactionMessages msg;
+    private final PaymentMessages paymentMessages;
     private final ProviderExecutionMessages providerExecutionMessages;
     private final EntityManager entityManager;
     private final PaymentEventPublisher paymentEventPublisher;
+    private final CheckoutSessionService checkoutSessionService;
+    private final PaymentNextActionService paymentNextActionService;
 
     @Override
     @Transactional(readOnly = true)
@@ -124,21 +132,72 @@ public class PaymentTransactionServiceImpl implements PaymentTransactionService 
             final UUID id,
             final Consumer<PaymentTransactionEntity> updater) {
         log.info("Updating non-terminal payment transaction | id={}", id);
+        return updateLocked(tenantId, id, false, updater);
+    }
+
+    private PaymentTransactionEntity updateLocked(
+            final String tenantId,
+            final UUID id,
+            final boolean confirmedSuccess,
+            final Consumer<PaymentTransactionEntity> updater) {
+        final PaymentTransactionEntity reference = repository.findByIdAndTenantId(id, tenantId)
+                .orElseThrow(() -> new NotFoundException(msg.notFound(id)));
+
+        return updateLocked(reference, confirmedSuccess, null, false, updater).transaction();
+    }
+
+    private PaymentTransitionOutcome updateLocked(
+            final PaymentTransactionEntity suppliedReference,
+            final boolean confirmedSuccess,
+            final Long expectedVersion,
+            final boolean checkVersion,
+            final Consumer<PaymentTransactionEntity> updater) {
+        final String tenantId = suppliedReference.getTenantId();
+        final UUID id = suppliedReference.getId();
+
+        // Payment identity is immutable; callers normally already loaded this
+        // reference.
+        final boolean hasPaymentIdentity = suppliedReference.getPaymentId() != null
+                || suppliedReference.getPayment() != null;
+        final PaymentTransactionEntity reference = hasPaymentIdentity
+                ? suppliedReference
+                : repository.findByIdAndTenantId(id, tenantId)
+                        .orElseThrow(() -> new NotFoundException(msg.notFound(id)));
+        final UUID paymentId = reference.getPaymentId() != null
+                ? reference.getPaymentId()
+                : reference.getPayment().getId();
+        final PaymentEntity payment = paymentRepository.findByIdAndTenantIdForUpdate(paymentId, tenantId)
+                .orElseThrow(() -> new NotFoundException(paymentMessages.notFound(paymentId)));
+
+        entityManager.refresh(payment);
 
         final PaymentTransactionEntity transaction = repository
                 .findByIdAndTenantIdForUpdate(id, tenantId)
                 .orElseThrow(() -> new NotFoundException(msg.notFound(id)));
+
         entityManager.refresh(transaction);
 
-        if (isTerminal(transaction.getStatus())) {
+        if (!paymentId.equals(transaction.getPayment().getId())) {
+            throw new ValidationException("Payment transaction does not belong to the locked payment.");
+        }
+
+        if (isTerminal(transaction.getStatus())
+                && !(confirmedSuccess && PaymentTransactionStatus.FAILED.equals(transaction.getStatus()))) {
             log.info("Ignoring update of terminal payment transaction | id={}, status={}",
                     id, transaction.getStatus());
-            return transaction;
+            return new PaymentTransitionOutcome(transaction, false);
+        }
+
+        if (checkVersion && !Objects.equals(expectedVersion, transaction.getVersion())) {
+            log.info("Ignoring stale execution update | id={}, expectedVersion={}, currentVersion={}",
+                    id, expectedVersion, transaction.getVersion());
+
+            return new PaymentTransitionOutcome(transaction, false);
         }
 
         updater.accept(transaction);
         log.debug("Update non-terminal payment transaction | id={}", transaction.getId());
-        return transaction;
+        return new PaymentTransitionOutcome(transaction, true);
     }
 
     @Override
@@ -149,7 +208,29 @@ public class PaymentTransactionServiceImpl implements PaymentTransactionService 
         return updateIfNonTerminal(
                 transaction.getTenantId(),
                 transaction.getId(),
-                lockedTransaction -> lockedTransaction.setStatusDetails(StatusDetails.builder()
+                lockedTransaction -> {
+                    final PaymentEntity payment = lockedTransaction.getPayment();
+                    if (payment.getExecutionToken() != null && payment.getInFlightUntil() != null
+                            && payment.getInFlightUntil().toInstant().isAfter(paymentRepository.executionTime())) {
+                        log.info("Ignoring callback technical failure during active execution | id={}", lockedTransaction.getId());
+                        return;
+                    }
+
+                    lockedTransaction.setStatusDetails(StatusDetails.builder()
+                            .code(statusDetailCode(failure))
+                            .message(providerExecutionMessages.message(failure))
+                            .build());
+                });
+    }
+
+    @Override
+    @Transactional
+    public PaymentTransitionOutcome recordExecutionFailure(
+            final PaymentTransactionEntity transaction,
+            final ProviderExecutionFailure failure,
+            final Long expectedVersion) {
+        return updateLocked(transaction, false, expectedVersion, true,
+                locked -> locked.setStatusDetails(StatusDetails.builder()
                         .code(statusDetailCode(failure))
                         .message(providerExecutionMessages.message(failure))
                         .build()));
@@ -160,31 +241,67 @@ public class PaymentTransactionServiceImpl implements PaymentTransactionService 
     public PaymentTransactionEntity applyResult(
             final PaymentTransactionEntity transaction,
             final ProviderResult result) {
+        return applyResultOutcome(transaction, result, null, false).transaction();
+    }
+
+    @Override
+    @Transactional
+    public PaymentTransitionOutcome applyExecutionResult(
+            final PaymentTransactionEntity transaction,
+            final ProviderResult result,
+            final Long expectedVersion) {
+        return applyResultOutcome(transaction, result, expectedVersion,
+                io.labs64.paymentgateway.psp.spi.PaymentTransactionStatus.PENDING.equals(result.status()));
+    }
+
+    private PaymentTransitionOutcome applyResultOutcome(
+            final PaymentTransactionEntity transaction,
+            final ProviderResult result,
+            final Long expectedVersion,
+            final boolean checkVersion) {
         final PaymentTransactionStatus resultStatus = PaymentContextMapper.toModelTransactionStatus(result.status());
-        return updateIfNonTerminal(
-                transaction.getTenantId(),
-                transaction.getId(),
+
+        return updateLocked(
+                transaction,
+                PaymentTransactionStatus.SUCCESS.equals(resultStatus),
+                expectedVersion,
+                checkVersion,
                 lockedTransaction -> {
                     final PaymentEntity payment = lockedTransaction.getPayment();
+                    final boolean alreadyClosed = PaymentStatus.CLOSED.equals(payment.getStatus());
                     lockedTransaction.setStatus(resultStatus);
                     lockedTransaction.setStatusDetails(toStatusDetails(result.statusDetails()));
                     lockedTransaction.setPspData(result.pspData());
 
+                    final boolean isPaymentTypeOneTime = PaymentType.ONE_TIME.equals(payment.getType());
+
                     if (PaymentTransactionStatus.SUCCESS.equals(resultStatus)) {
-                        payment.setStatus(PaymentType.ONE_TIME.equals(payment.getType())
-                                ? PaymentStatus.CLOSED
-                                : PaymentStatus.READY);
+                        payment.setStatus(isPaymentTypeOneTime ? PaymentStatus.CLOSED : PaymentStatus.READY);
+                    }
+
+                    // A processing update invalidates the previous customer action. An execute
+                    // result can subsequently supply a replacement action in this transaction.
+                    if (isTerminal(resultStatus) || (result.statusDetails() != null
+                            && PROCESSING.equals(result.statusDetails().code()))) {
+                        clearNextAction(lockedTransaction);
                     }
 
                     if (isTerminal(resultStatus)) {
                         paymentEventPublisher.publishFinalized(payment, lockedTransaction);
                     }
 
-                    if (PaymentTransactionStatus.SUCCESS.equals(resultStatus)
-                            && PaymentType.ONE_TIME.equals(payment.getType())) {
+                    if (PaymentTransactionStatus.SUCCESS.equals(resultStatus) && isPaymentTypeOneTime && !alreadyClosed) {
                         paymentEventPublisher.publishClosed(payment, lockedTransaction);
                     }
                 });
+    }
+
+    private void clearNextAction(final PaymentTransactionEntity transaction) {
+        checkoutSessionService.findByPaymentTransactionId(transaction.getTenantId(), transaction.getId())
+                .ifPresent(session -> checkoutSessionService.updateNextAction(
+                        session.getTenantId(), session.getId(), null));
+
+        paymentNextActionService.deleteByTransactionId(transaction.getId());
     }
 
     private static String statusDetailCode(final ProviderExecutionFailure failure) {

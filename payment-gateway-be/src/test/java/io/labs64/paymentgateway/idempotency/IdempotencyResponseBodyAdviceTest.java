@@ -30,6 +30,26 @@ class IdempotencyResponseBodyAdviceTest {
             .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
 
     @Test
+    void releasesOwnIdempotencyRecordInsteadOfCachingPaymentInProgress() {
+        final MockHttpServletRequest servletRequest = new MockHttpServletRequest();
+        final MockHttpServletResponse servletResponse = new MockHttpServletResponse();
+        servletResponse.setStatus(409);
+        final IdempotencyContext context = new IdempotencyContext("tenant-a", "key", "hash", "owner",
+                new IdempotencyOperation("POST", "/payments/{paymentId}/pay"));
+        servletRequest.setAttribute(IdempotencyInterceptor.REQUEST_CONTEXT_ATTRIBUTE, context);
+        servletRequest.setAttribute(IdempotencyResponseBodyAdvice.RETRYABLE_CONFLICT_ATTRIBUTE, true);
+        final IdempotencyResponseBodyAdvice advice = new IdempotencyResponseBodyAdvice(service, servletRequest, objectMapper);
+        final Object body = Map.of("message", "Payment is being processed");
+
+        assertThat(advice.beforeBodyWrite(body, mock(MethodParameter.class), MediaType.APPLICATION_JSON,
+                JacksonJsonHttpMessageConverter.class, new ServletServerHttpRequest(servletRequest),
+                new ServletServerHttpResponse(servletResponse))).isSameAs(body);
+
+        verify(service).release(context);
+        verify(service, never()).complete(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
     void completesIdempotencyRecordWhenRequestHasContext() {
         final MockHttpServletRequest servletRequest = new MockHttpServletRequest();
         final MockHttpServletResponse servletResponse = new MockHttpServletResponse();

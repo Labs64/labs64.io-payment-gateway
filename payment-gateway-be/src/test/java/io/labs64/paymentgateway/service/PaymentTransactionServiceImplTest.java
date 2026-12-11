@@ -11,6 +11,7 @@ import io.labs64.paymentgateway.entity.PaymentTransactionEntity;
 import io.labs64.paymentgateway.exception.NotFoundException;
 import io.labs64.paymentgateway.exception.ValidationException;
 import io.labs64.paymentgateway.message.PaymentTransactionMessages;
+import io.labs64.paymentgateway.message.PaymentMessages;
 import io.labs64.paymentgateway.message.ProviderExecutionMessages;
 import io.labs64.paymentgateway.model.PaymentStatus;
 import io.labs64.paymentgateway.model.PaymentTransactionStatus;
@@ -18,6 +19,9 @@ import io.labs64.paymentgateway.model.StatusDetails;
 import io.labs64.paymentgateway.psp.spi.PaymentResult;
 import io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure;
 import io.labs64.paymentgateway.repository.PaymentTransactionRepository;
+import io.labs64.paymentgateway.repository.PaymentRepository;
+import org.junit.jupiter.api.BeforeEach;
+import static org.mockito.Mockito.lenient;
 import io.labs64.paymentgateway.service.filter.PaymentTransactionFilter;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.Test;
@@ -46,7 +50,13 @@ class PaymentTransactionServiceImplTest {
     private PaymentTransactionRepository repository;
 
     @Mock
+    private PaymentRepository paymentRepository;
+
+    @Mock
     private PaymentTransactionMessages msg;
+
+    @Mock
+    private PaymentMessages paymentMessages;
 
     @Mock
     private ProviderExecutionMessages providerExecutionMessages;
@@ -57,13 +67,28 @@ class PaymentTransactionServiceImplTest {
     @Mock
     private PaymentEventPublisher paymentEventPublisher;
 
+    @Mock
+    private CheckoutSessionService checkoutSessionService;
+
+    @Mock
+    private PaymentNextActionService paymentNextActionService;
+
     @InjectMocks
     private PaymentTransactionServiceImpl service;
+
+    @BeforeEach
+    void stubPaymentLockLookups() {
+        lenient().when(repository.findByIdAndTenantId(any(), any())).thenAnswer(invocation ->
+                repository.findByIdAndTenantIdForUpdate(invocation.getArgument(0), invocation.getArgument(1)));
+        lenient().when(paymentRepository.findByIdAndTenantIdForUpdate(any(), any())).thenAnswer(invocation ->
+                Optional.of(PaymentEntity.builder().id(invocation.getArgument(0)).build()));
+    }
 
     @Test
     void findUsesTenantScopedRepositoryLookup() {
         final UUID id = UUID.randomUUID();
         final PaymentTransactionEntity entity = transaction();
+        entity.setId(id);
         when(repository.findByIdAndTenantId(id, TENANT_ID)).thenReturn(Optional.of(entity));
 
         assertThat(service.find(TENANT_ID, id)).containsSame(entity);
@@ -138,6 +163,7 @@ class PaymentTransactionServiceImplTest {
     void updateAppliesUpdaterToTenantScopedTransaction() {
         final UUID id = UUID.randomUUID();
         final PaymentTransactionEntity entity = transaction();
+        entity.setId(id);
         entity.setStatus(PaymentTransactionStatus.PENDING);
         when(repository.findByIdAndTenantId(id, TENANT_ID)).thenReturn(Optional.of(entity));
 
@@ -163,6 +189,7 @@ class PaymentTransactionServiceImplTest {
     void updateIfNonTerminalAppliesUpdaterToLockedTransaction() {
         final UUID id = UUID.randomUUID();
         final PaymentTransactionEntity entity = transaction();
+        entity.setId(id);
         when(repository.findByIdAndTenantIdForUpdate(id, TENANT_ID)).thenReturn(Optional.of(entity));
 
         final PaymentTransactionEntity result = service.updateIfNonTerminal(
@@ -178,6 +205,7 @@ class PaymentTransactionServiceImplTest {
     void updateIfNonTerminalDoesNotInvokeUpdaterForTerminalTransaction() {
         final UUID id = UUID.randomUUID();
         final PaymentTransactionEntity entity = transaction();
+        entity.setId(id);
         entity.setStatus(PaymentTransactionStatus.SUCCESS);
         @SuppressWarnings("unchecked")
         final Consumer<PaymentTransactionEntity> updater = org.mockito.Mockito.mock(Consumer.class);
@@ -270,6 +298,7 @@ class PaymentTransactionServiceImplTest {
         assertThat(transaction.getStatus()).isEqualTo(PaymentTransactionStatus.FAILED);
         assertThat(transaction.getPayment().getStatus()).isEqualTo(PaymentStatus.READY);
         verify(paymentEventPublisher).publishFinalized(transaction.getPayment(), transaction);
+        verify(paymentNextActionService).deleteByTransactionId(transaction.getId());
         verify(paymentEventPublisher, never()).publishClosed(any(), any());
     }
 
@@ -286,6 +315,222 @@ class PaymentTransactionServiceImplTest {
         assertThat(transaction.getStatus()).isEqualTo(PaymentTransactionStatus.SUCCESS);
         verify(paymentEventPublisher, never()).publishFinalized(any(), any());
         verify(paymentEventPublisher, never()).publishClosed(any(), any());
+    }
+
+    @Test
+    void confirmedSuccessCorrectsFailedAttemptAndIsIdempotent() {
+        final PaymentTransactionEntity transaction = transaction();
+        transaction.setStatus(PaymentTransactionStatus.FAILED);
+        when(repository.findByIdAndTenantIdForUpdate(transaction.getId(), TENANT_ID))
+                .thenReturn(Optional.of(transaction));
+        final PaymentResult success = result(io.labs64.paymentgateway.psp.spi.PaymentTransactionStatus.SUCCESS);
+
+        service.applyResult(transaction, success);
+        service.applyResult(transaction, success);
+
+        assertThat(transaction.getStatus()).isEqualTo(PaymentTransactionStatus.SUCCESS);
+        assertThat(transaction.getPayment().getStatus()).isEqualTo(PaymentStatus.CLOSED);
+        verify(paymentEventPublisher).publishFinalized(transaction.getPayment(), transaction);
+        verify(paymentEventPublisher).publishClosed(transaction.getPayment(), transaction);
+    }
+
+    @Test
+    void lateSuccessDoesNotCloseAlreadyClosedPaymentAgain() {
+        final PaymentTransactionEntity transaction = transaction();
+        transaction.setStatus(PaymentTransactionStatus.FAILED);
+        transaction.getPayment().setStatus(PaymentStatus.CLOSED);
+        when(repository.findByIdAndTenantIdForUpdate(transaction.getId(), TENANT_ID))
+                .thenReturn(Optional.of(transaction));
+
+        service.applyResult(transaction, result(io.labs64.paymentgateway.psp.spi.PaymentTransactionStatus.SUCCESS));
+
+        assertThat(transaction.getStatus()).isEqualTo(PaymentTransactionStatus.SUCCESS);
+        verify(paymentEventPublisher).publishFinalized(transaction.getPayment(), transaction);
+        verify(paymentEventPublisher, never()).publishClosed(any(), any());
+    }
+
+    @Test
+    void failedAttemptCannotReturnToPending() {
+        final PaymentTransactionEntity transaction = transaction();
+        transaction.setStatus(PaymentTransactionStatus.FAILED);
+        when(repository.findByIdAndTenantIdForUpdate(transaction.getId(), TENANT_ID))
+                .thenReturn(Optional.of(transaction));
+
+        service.applyResult(transaction, result(io.labs64.paymentgateway.psp.spi.PaymentTransactionStatus.PENDING));
+
+        assertThat(transaction.getStatus()).isEqualTo(PaymentTransactionStatus.FAILED);
+        verify(paymentEventPublisher, never()).publishFinalized(any(), any());
+    }
+
+    @Test
+    void stalePendingExecutionCannotOverwriteNewerProcessingSnapshot() {
+        final PaymentTransactionEntity current = transaction();
+        current.setVersion(6L);
+        current.setStatusDetails(new StatusDetails().code("PROCESSING").message("Capture pending"));
+        current.setPspData(Map.of("captureId", "capture-1"));
+        when(repository.findByIdAndTenantIdForUpdate(current.getId(), TENANT_ID)).thenReturn(Optional.of(current));
+        final PaymentResult stale = new PaymentResult("provider",
+                io.labs64.paymentgateway.psp.spi.PaymentTransactionStatus.PENDING,
+                Map.of("orderId", "order-1"),
+                new io.labs64.paymentgateway.psp.spi.StatusDetails("AWAITING_CUSTOMER", "Old redirect"), null);
+
+        final PaymentTransitionOutcome outcome = service.applyExecutionResult(current, stale, 5L);
+
+        assertThat(outcome.applied()).isFalse();
+        assertThat(outcome.transaction()).isSameAs(current);
+        assertThat(current.getStatusDetails().getCode()).isEqualTo("PROCESSING");
+        assertThat(current.getPspData()).containsExactlyEntriesOf(Map.of("captureId", "capture-1"));
+        verify(paymentNextActionService, never()).deleteByTransactionId(any());
+        verify(paymentEventPublisher, never()).publishFinalized(any(), any());
+    }
+
+    @Test
+    void staleTechnicalFailureDoesNotReplaceNewerDetails() {
+        final PaymentTransactionEntity current = transaction();
+        current.setVersion(6L);
+        current.setStatusDetails(new StatusDetails().code("PROCESSING"));
+        when(repository.findByIdAndTenantIdForUpdate(current.getId(), TENANT_ID)).thenReturn(Optional.of(current));
+
+        final PaymentTransitionOutcome outcome = service.recordExecutionFailure(
+                current, ProviderExecutionFailure.UNAVAILABLE, 5L);
+
+        assertThat(outcome.applied()).isFalse();
+        assertThat(current.getStatusDetails().getCode()).isEqualTo("PROCESSING");
+        verify(providerExecutionMessages, never()).message(any());
+    }
+
+    @Test
+    void acceptedSnapshotReplacesOldErrorsInsteadOfMergingThem() {
+        final PaymentTransactionEntity current = transaction();
+        current.setPspData(Map.of("error", "old refusal", "status", "FAILED"));
+        when(repository.findByIdAndTenantIdForUpdate(current.getId(), TENANT_ID)).thenReturn(Optional.of(current));
+        final PaymentResult incoming = result(io.labs64.paymentgateway.psp.spi.PaymentTransactionStatus.PENDING);
+
+        final PaymentTransitionOutcome outcome = service.applyExecutionResult(current, incoming, 0L);
+
+        assertThat(outcome.applied()).isTrue();
+        assertThat(current.getPspData()).isEqualTo(incoming.pspData()).doesNotContainKeys("error", "status");
+    }
+
+    @Test
+    void processingWebhookClearsOldCustomerActionWithoutSavingBrowserNavigation() {
+        final PaymentTransactionEntity current = transaction();
+        when(repository.findByIdAndTenantIdForUpdate(current.getId(), TENANT_ID)).thenReturn(Optional.of(current));
+        final io.labs64.paymentgateway.entity.CheckoutSessionEntity session =
+                io.labs64.paymentgateway.entity.CheckoutSessionEntity.builder()
+                        .id(UUID.randomUUID()).tenantId(TENANT_ID).paymentTransactionId(current.getId()).build();
+        when(checkoutSessionService.findByPaymentTransactionId(TENANT_ID, current.getId()))
+                .thenReturn(Optional.of(session));
+        final io.labs64.paymentgateway.psp.spi.PaymentWebhookResult result =
+                new io.labs64.paymentgateway.psp.spi.PaymentWebhookResult("provider",
+                        io.labs64.paymentgateway.psp.spi.PaymentTransactionStatus.PENDING,
+                        Map.of("captureId", "capture-1"),
+                        new io.labs64.paymentgateway.psp.spi.StatusDetails("PROCESSING", "Capture pending"));
+
+        service.applyResult(current, result);
+
+        assertThat(current.getStatus()).isEqualTo(PaymentTransactionStatus.PENDING);
+        verify(checkoutSessionService).updateNextAction(TENANT_ID, session.getId(), null);
+        verify(paymentNextActionService).deleteByTransactionId(current.getId());
+        verify(paymentEventPublisher, never()).publishFinalized(any(), any());
+    }
+
+    @Test
+    void confirmedSuccessWithChangedVersionUsesCurrentEntityAndClearsBothActionStores() {
+        final PaymentTransactionEntity current = transaction();
+        current.setVersion(6L);
+        current.setStatus(PaymentTransactionStatus.FAILED);
+        final PaymentTransactionEntity detached = PaymentTransactionEntity.builder()
+                .id(current.getId()).tenantId(TENANT_ID).status(PaymentTransactionStatus.PENDING).version(5L).build();
+        when(repository.findByIdAndTenantIdForUpdate(current.getId(), TENANT_ID)).thenReturn(Optional.of(current));
+        final io.labs64.paymentgateway.entity.CheckoutSessionEntity session =
+                io.labs64.paymentgateway.entity.CheckoutSessionEntity.builder()
+                        .id(UUID.randomUUID()).tenantId(TENANT_ID).paymentTransactionId(current.getId()).build();
+        when(checkoutSessionService.findByPaymentTransactionId(TENANT_ID, current.getId()))
+                .thenReturn(Optional.of(session));
+
+        final PaymentTransitionOutcome outcome = service.applyExecutionResult(
+                detached, result(io.labs64.paymentgateway.psp.spi.PaymentTransactionStatus.SUCCESS), 5L);
+
+        assertThat(outcome.applied()).isTrue();
+        assertThat(outcome.transaction()).isSameAs(current);
+        assertThat(current.getStatus()).isEqualTo(PaymentTransactionStatus.SUCCESS);
+        assertThat(detached.getStatus()).isEqualTo(PaymentTransactionStatus.PENDING);
+        verify(checkoutSessionService).updateNextAction(TENANT_ID, session.getId(), null);
+        verify(paymentNextActionService).deleteByTransactionId(current.getId());
+    }
+
+    @Test
+    void missingParentPaymentUsesPaymentMessageAndPaymentId() {
+        final PaymentTransactionEntity transaction = transaction();
+        final UUID paymentId = transaction.getPayment().getId();
+        when(paymentRepository.findByIdAndTenantIdForUpdate(paymentId, TENANT_ID)).thenReturn(Optional.empty());
+        when(paymentMessages.notFound(paymentId)).thenReturn("Payment missing");
+
+        assertThatThrownBy(() -> service.applyResult(transaction,
+                result(io.labs64.paymentgateway.psp.spi.PaymentTransactionStatus.PENDING)))
+                .isInstanceOf(NotFoundException.class).hasMessage("Payment missing");
+
+        verify(msg, never()).notFound(transaction.getId());
+    }
+
+    @Test
+    void loadedReferenceAvoidsAnotherLookupButKeepsLocksAndRefreshes() {
+        final PaymentTransactionEntity transaction = transaction();
+        when(repository.findByIdAndTenantIdForUpdate(transaction.getId(), TENANT_ID))
+                .thenReturn(Optional.of(transaction));
+
+        service.applyExecutionResult(transaction,
+                result(io.labs64.paymentgateway.psp.spi.PaymentTransactionStatus.PENDING), 0L);
+
+        verify(repository, never()).findByIdAndTenantId(any(), any());
+        final org.mockito.InOrder order = org.mockito.Mockito.inOrder(paymentRepository, repository, entityManager);
+        order.verify(paymentRepository).findByIdAndTenantIdForUpdate(transaction.getPayment().getId(), TENANT_ID);
+        order.verify(entityManager).refresh(any(PaymentEntity.class));
+        order.verify(repository).findByIdAndTenantIdForUpdate(transaction.getId(), TENANT_ID);
+        order.verify(entityManager).refresh(transaction);
+    }
+
+    @Test
+    void callbackTechnicalFailureDuringLeaseDoesNotInvalidateSuccessfulExecutionSnapshot() {
+        final PaymentTransactionEntity current = transaction();
+        final PaymentEntity payment = current.getPayment();
+        payment.setExecutionToken(UUID.randomUUID());
+        payment.setInFlightUntil(java.time.OffsetDateTime.parse("2026-12-10T12:05:00Z"));
+        when(paymentRepository.executionTime()).thenReturn(java.time.Instant.parse("2026-12-10T12:00:00Z"));
+        when(paymentRepository.findByIdAndTenantIdForUpdate(payment.getId(), TENANT_ID)).thenReturn(Optional.of(payment));
+        when(repository.findByIdAndTenantIdForUpdate(current.getId(), TENANT_ID)).thenReturn(Optional.of(current));
+
+        service.recordProviderExecutionFailure(current, ProviderExecutionFailure.UNAVAILABLE);
+
+        assertThat(current.getStatusDetails()).isNull();
+        assertThat(current.getPspData()).isNull();
+        verify(providerExecutionMessages, never()).message(any());
+
+        final PaymentResult createdSession = new PaymentResult("provider",
+                io.labs64.paymentgateway.psp.spi.PaymentTransactionStatus.PENDING,
+                Map.of("orderId", "order-1"),
+                new io.labs64.paymentgateway.psp.spi.StatusDetails("AWAITING_CUSTOMER", "Awaiting approval"), null);
+        final PaymentTransitionOutcome outcome = service.applyExecutionResult(current, createdSession, 0L);
+
+        assertThat(outcome.applied()).isTrue();
+        assertThat(current.getPspData()).containsEntry("orderId", "order-1");
+    }
+
+    @Test
+    void expiredLeaseDoesNotHideCallbackTechnicalFailure() {
+        final PaymentTransactionEntity current = transaction();
+        final PaymentEntity payment = current.getPayment();
+        payment.setExecutionToken(UUID.randomUUID());
+        payment.setInFlightUntil(java.time.OffsetDateTime.parse("2026-12-10T11:59:00Z"));
+        when(paymentRepository.executionTime()).thenReturn(java.time.Instant.parse("2026-12-10T12:00:00Z"));
+        when(paymentRepository.findByIdAndTenantIdForUpdate(payment.getId(), TENANT_ID)).thenReturn(Optional.of(payment));
+        when(repository.findByIdAndTenantIdForUpdate(current.getId(), TENANT_ID)).thenReturn(Optional.of(current));
+        when(providerExecutionMessages.message(ProviderExecutionFailure.UNAVAILABLE)).thenReturn("Provider unavailable");
+
+        service.recordProviderExecutionFailure(current, ProviderExecutionFailure.UNAVAILABLE);
+
+        assertThat(current.getStatusDetails().getCode()).isEqualTo("PROVIDER_UNAVAILABLE");
     }
 
     private static PaymentResult result(
@@ -308,6 +553,7 @@ class PaymentTransactionServiceImplTest {
                         .status(PaymentStatus.READY)
                         .build())
                 .status(PaymentTransactionStatus.PENDING)
+                .version(0L)
                 .build();
     }
 }

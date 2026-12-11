@@ -19,6 +19,8 @@ public interface PaymentMapper {
     @Mapping(target = "paymentProviderId", ignore = true)
     @Mapping(target = "paymentProvider", ignore = true)
     @Mapping(target = "status", ignore = true)
+    @Mapping(target = "executionToken", ignore = true)
+    @Mapping(target = "inFlightUntil", ignore = true)
     @Mapping(target = "description", ignore = true)
     @Mapping(target = "purchaseOrder", source = "purchaseOrder", qualifiedByName = "purchaseOrderToMap")
     @Mapping(target = "billingInfo", source = "billingInfo", qualifiedByName = "billingInfoToMap")

@@ -100,7 +100,8 @@ public interface PaymentTransactionService {
 
     /**
      * Applies a normalized provider result to a payment transaction under a
-     * database write lock. Terminal transactions are left unchanged.
+     * database write lock. SUCCESS is never downgraded. A confirmed provider
+     * SUCCESS may correct a previous FAILED result; other FAILED updates are ignored.
      *
      * @param transaction payment transaction used to identify the locked entity
      * @param result normalized provider result
@@ -109,4 +110,15 @@ public interface PaymentTransactionService {
     PaymentTransactionEntity applyResult(
             PaymentTransactionEntity transaction,
             ProviderResult result);
+
+    /**
+     * Applies an execute result, rejecting stale PENDING snapshots. Confirmed terminal
+     * outcomes use the existing transition rules even when the version changed.
+     */
+    PaymentTransitionOutcome applyExecutionResult(
+            PaymentTransactionEntity transaction, ProviderResult result, Long expectedVersion);
+
+    /** Records a technical execute failure only if its pre-provider snapshot is still current. */
+    PaymentTransitionOutcome recordExecutionFailure(
+            PaymentTransactionEntity transaction, ProviderExecutionFailure failure, Long expectedVersion);
 }

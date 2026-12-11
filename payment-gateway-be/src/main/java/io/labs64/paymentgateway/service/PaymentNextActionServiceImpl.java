@@ -24,11 +24,11 @@ public class PaymentNextActionServiceImpl implements PaymentNextActionService {
     public PaymentNextActionEntity create(
             final PaymentTransactionEntity transaction,
             final PaymentNextAction nextAction) {
-        final PaymentNextActionEntity entity = repository.save(PaymentNextActionEntity.builder()
-                .transaction(transaction)
-                .type(nextAction.type().name())
-                .details(nextAction.details())
-                .build());
+        final PaymentNextActionEntity entity = repository.findByTransaction_Id(transaction.getId())
+                .orElseGet(() -> PaymentNextActionEntity.builder().transaction(transaction).build());
+        entity.setType(nextAction.type().name());
+        entity.setDetails(nextAction.details());
+        repository.save(entity);
 
         log.debug("Created payment next action for paymentTransactionId={}", transaction.getId());
         return entity;

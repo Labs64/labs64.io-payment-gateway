@@ -2,36 +2,22 @@ package io.labs64.paymentgateway.service;
 
 import java.util.UUID;
 
-import io.labs64.paymentgateway.correlation.CorrelationConstants;
-import io.labs64.paymentgateway.correlation.CorrelationEntityType;
-import io.labs64.paymentgateway.entity.PaymentEntity;
-import io.labs64.paymentgateway.entity.PaymentTransactionEntity;
-import io.labs64.paymentgateway.exception.NotFoundException;
 import io.labs64.paymentgateway.exception.ValidationException;
-import io.labs64.paymentgateway.mapper.PaymentContextMapper;
 import io.labs64.paymentgateway.psp.internal.PaymentProviderRegistry;
 import io.labs64.paymentgateway.psp.spi.PaymentProvider;
-import io.labs64.paymentgateway.psp.spi.ProviderWebhookSupport;
-import io.labs64.paymentgateway.psp.spi.PaymentTransactionStatus;
-import io.labs64.paymentgateway.psp.spi.PaymentWebhookContext;
 import io.labs64.paymentgateway.psp.spi.PaymentWebhookResult;
 import io.labs64.paymentgateway.psp.spi.ProviderExecutionException;
-import io.labs64.paymentgateway.psp.spi.StatusDetails;
+import io.labs64.paymentgateway.psp.spi.ProviderWebhookSupport;
 import io.labs64.paymentgateway.psp.spi.WebhookRequest;
-import io.labs64.paymentgateway.repository.CorrelationTraceRepository;
-import io.labs64.paymentgateway.repository.PaymentTransactionRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.slf4j.MDC;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
-import static io.labs64.paymentgateway.domain.PaymentTransactionStatuses.isTerminal;
-
 /**
- * Implementation of {@link WebhookService}.
- * Routes webhook payloads to the matching PSP provider and lets the gateway
- * keep ownership of payment and transaction state changes.
+ * Routes webhook payloads to providers outside database transactions.
+ * The gateway retains ownership of transaction state changes and duplicate handling.
  */
 @Slf4j
 @Service
@@ -39,13 +25,10 @@ import static io.labs64.paymentgateway.domain.PaymentTransactionStatuses.isTermi
 public class WebhookServiceImpl implements WebhookService {
 
     private final PaymentProviderRegistry providerRegistry;
-    private final PaymentTransactionRepository paymentTransactionRepository;
-    private final PaymentTransactionService transactionService;
-    private final CorrelationTraceRepository correlationTraceRepository;
-    private final PaymentContextMapper paymentContextMapper;
+    private final ProviderCallbackPersistenceService persistenceService;
 
     @Override
-    @Transactional(noRollbackFor = ProviderExecutionException.class)
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public PaymentWebhookResult processWebhook(final WebhookRequest request) {
         log.info("Processing webhook from provider={}", request.provider());
 
@@ -55,69 +38,28 @@ public class WebhookServiceImpl implements WebhookService {
         }
 
         final UUID transactionId = webhookSupport.extractPaymentTransactionId(request);
-        final PaymentTransactionEntity transaction = paymentTransactionRepository.findById(transactionId)
-                .orElseThrow(() -> new NotFoundException("Payment transaction not found for ID: " + transactionId));
-        final PaymentEntity payment = transaction.getPayment();
+        final ProviderCallbackPersistenceService.PreparedWebhook prepared =
+                persistenceService.prepareWebhook(transactionId, request);
 
-        restoreCorrelationId(transaction, payment);
-        ensureWebhookProviderMatchesPaymentProvider(request, payment);
+        if (prepared.completedResult() != null) {
+            log.info("Ignoring webhook for successful payment transaction: provider={}, paymentTransactionId={}",
+                    request.provider(), transactionId);
 
-        if (isTerminal(transaction.getStatus())) {
-            log.info(
-                    "Ignoring webhook for terminal payment transaction: provider={}, paymentTransactionId={}, status={}",
-                    request.provider(), transaction.getId(), transaction.getStatus());
-            return currentResult(request.provider(), transaction);
+            return prepared.completedResult();
         }
 
-        final PaymentWebhookContext context = new PaymentWebhookContext(
-                paymentContextMapper.toPaymentTransaction(transaction),
-                paymentContextMapper.toProviderConfig(payment.getPaymentProvider()),
-                request);
         final PaymentWebhookResult result;
         try {
-            result = webhookSupport.handleWebhook(context);
+            result = webhookSupport.handleWebhook(prepared.context());
         } catch (ProviderExecutionException ex) {
-            transactionService.recordProviderExecutionFailure(transaction, ex.failure());
+            persistenceService.recordFailure(prepared.transaction(), ex.failure());
             throw ex;
         }
-        transactionService.applyResult(transaction, result);
 
+        persistenceService.applyResult(prepared.transaction(), result);
         log.info("Webhook processed: provider={}, paymentTransactionId={}, status={}",
-                request.provider(), transaction.getId(), result.status());
+                request.provider(), transactionId, result.status());
 
         return result;
-    }
-
-    private static PaymentWebhookResult currentResult(
-            final String provider,
-            final PaymentTransactionEntity transaction) {
-        final io.labs64.paymentgateway.model.StatusDetails details = transaction.getStatusDetails();
-
-        return new PaymentWebhookResult(
-                provider,
-                PaymentTransactionStatus.valueOf(transaction.getStatus().name()),
-                transaction.getPspData(),
-                details == null ? null : new StatusDetails(details.getCode(), details.getMessage()));
-    }
-
-    private void ensureWebhookProviderMatchesPaymentProvider(final WebhookRequest request,
-            final PaymentEntity payment) {
-        if (payment.getPaymentProvider() == null) {
-            throw new ValidationException("Payment provider is not available for payment: " + payment.getId());
-        }
-
-        final String expectedProvider = payment.getPaymentProvider().getProvider();
-        if (!request.provider().equals(expectedProvider)) {
-            throw new ValidationException("Webhook provider does not match payment provider.");
-        }
-    }
-
-    private void restoreCorrelationId(final PaymentTransactionEntity transaction, final PaymentEntity payment) {
-        correlationTraceRepository
-                .findFirstByEntityTypeAndEntityIdOrderByCreatedAtDesc(
-                        CorrelationEntityType.PAYMENT_TRANSACTION, transaction.getId())
-                .or(() -> correlationTraceRepository.findFirstByEntityTypeAndEntityIdOrderByCreatedAtDesc(
-                        CorrelationEntityType.PAYMENT, payment.getId()))
-                .ifPresent(trace -> MDC.put(CorrelationConstants.MDC_CORRELATION_ID, trace.getCorrelationId()));
     }
 }

@@ -37,6 +37,16 @@ public class GlobalExceptionHandler {
     private final ValidationMessages msg;
     private final ProviderExecutionMessages providerExecutionMessages;
 
+    @ExceptionHandler(PaymentInProgressException.class)
+    public ResponseEntity<ErrorResponse> handlePaymentInProgressException(
+            final PaymentInProgressException ex, final jakarta.servlet.http.HttpServletRequest request) {
+        request.setAttribute(io.labs64.paymentgateway.idempotency.IdempotencyResponseBodyAdvice.RETRYABLE_CONFLICT_ATTRIBUTE, true);
+        
+        final ResponseEntity<ErrorResponse> response = buildResponse(ex.getStatus(), ex.getErrorCode(), ex.getMessage());
+        return ResponseEntity.status(ex.getStatus()).header("Retry-After", "1")
+                .header("Cache-Control", "no-store").body(response.getBody());
+    }
+
     @ExceptionHandler(ApiException.class)
     public ResponseEntity<ErrorResponse> handleApiException(final ApiException ex) {
         log.warn("API error: code={}, message={}", ex.getErrorCode(), ex.toString());
