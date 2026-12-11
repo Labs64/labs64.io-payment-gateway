@@ -135,30 +135,48 @@ public class StripePaymentProvider implements PaymentProvider, ProviderConfigSup
             throw new ProviderValidationException("Stripe checkout session is required.");
         }
 
-        final SessionCreateParams params = checkoutSessionParams(context);
-        final Session session;
-        try {
-            final StripeClient client = stripeClient(context.provider().config());
-            session = client.v1().checkout().sessions().create(params, requestOptions(context.transaction().id()));
-        } catch (StripeException ex) {
-            throw new ProviderExecutionException(
-                    classifyExecutionFailure(ex),
-                    "Stripe Checkout session creation failed.",
-                    ex);
+        final Map<String, Object> savedData = context.transaction().pspData();
+        final Object savedId = savedData != null
+                ? savedData.getOrDefault("checkoutSessionId", savedData.get("stripeObjectId")) : null;
+        final String sessionId;
+        if (savedId == null) {
+            sessionId = createCheckoutSession(context).getId();
+        } else if (savedId instanceof String id && !isBlank(id)) {
+            sessionId = id;
+        } else {
+            throw new ProviderExecutionException(INVALID_RESPONSE, "Stored Stripe Checkout session id is invalid.");
         }
 
-        if (session == null || isBlank(session.getId()) || isBlank(session.getUrl())) {
-            throw new ProviderExecutionException(
-                    INVALID_RESPONSE,
-                    "Stripe returned an incomplete Checkout session.");
+        // An idempotent create can replay the original response, so read the current state.
+        final Session session = retrieveCheckoutSession(context, sessionId);
+        final PaymentTransactionStatus status;
+        final StatusDetails details;
+        final PaymentNextAction nextAction;
+        if (PAID.equals(session.getPaymentStatus()) || NO_PAYMENT_REQUIRED.equals(session.getPaymentStatus())) {
+            status = PaymentTransactionStatus.SUCCESS;
+            details = new StatusDetails(COMPLETED, "Stripe Checkout payment completed.");
+            nextAction = null;
+        } else if ("expired".equals(session.getStatus())) {
+            status = PaymentTransactionStatus.FAILED;
+            details = new StatusDetails(EXPIRED, "Stripe Checkout session expired.");
+            nextAction = null;
+        } else if ("open".equals(session.getStatus())) {
+            if (isBlank(session.getUrl())) {
+                throw new ProviderExecutionException(INVALID_RESPONSE, "Stripe returned no Checkout session URL.");
+            }
+
+            status = PaymentTransactionStatus.PENDING;
+            details = new StatusDetails(AWAITING_CUSTOMER, "Stripe Checkout is waiting for customer completion.");
+            nextAction = new PaymentNextAction(PaymentNextActionType.REDIRECT, Map.of("url", session.getUrl()));
+        } else if ("complete".equals(session.getStatus())) {
+            status = PaymentTransactionStatus.PENDING;
+            details = new StatusDetails(PROCESSING, "Stripe Checkout payment is still processing.");
+            nextAction = null;
+        } else {
+            throw new ProviderExecutionException(INVALID_RESPONSE, "Stripe returned an unsupported Checkout session state.");
         }
 
-        return new PaymentResult(
-                provider(),
-                PaymentTransactionStatus.PENDING,
-                sessionData(session),
-                new StatusDetails(AWAITING_CUSTOMER, "Stripe Checkout is waiting for customer completion."),
-                new PaymentNextAction(PaymentNextActionType.REDIRECT, Map.of("url", session.getUrl())));
+        return new PaymentResult(provider(), status, sessionData(session, context.transaction().pspData()), details, nextAction);
     }
 
     static ProviderExecutionFailure classifyExecutionFailure(final StripeException exception) {
@@ -186,7 +204,7 @@ public class StripePaymentProvider implements PaymentProvider, ProviderConfigSup
         return new PaymentResult(
                 provider(),
                 status,
-                sessionData(session),
+                sessionData(session, context.transaction().pspData()),
                 checkoutStatusDetails(status, session.getPaymentStatus()),
                 redirectToCheckoutPayload(context, RETURN_URL));
     }
@@ -195,9 +213,9 @@ public class StripePaymentProvider implements PaymentProvider, ProviderConfigSup
     public PaymentResult cancelCheckout(final ProviderCheckoutContext context) {
         return new PaymentResult(
                 provider(),
-                PaymentTransactionStatus.FAILED,
-                Map.of("status", "CANCELLED"),
-                new StatusDetails(CANCELLED, "Stripe Checkout was cancelled by the customer."),
+                PaymentTransactionStatus.PENDING,
+                context.transaction().pspData(),
+                new StatusDetails(CANCELLED, "Customer left Stripe Checkout; the session may still be payable."),
                 redirectToCheckoutPayload(context, CANCEL_URL));
     }
 
@@ -236,8 +254,48 @@ public class StripePaymentProvider implements PaymentProvider, ProviderConfigSup
         return new PaymentWebhookResult(
                 provider(),
                 status,
-                webhookData(event, stripeObject),
+                webhookData(event, stripeObject, context.transaction().pspData()),
                 webhookStatusDetails(eventType, status));
+    }
+
+    private Session createCheckoutSession(final PaymentContext context) {
+        final SessionCreateParams params = checkoutSessionParams(context);
+        final Session session;
+        try {
+            session = stripeClient(context.provider().config()).v1().checkout().sessions()
+                    .create(params, requestOptions(context.transaction().id()));
+        } catch (StripeException ex) {
+            throw new ProviderExecutionException(
+                    classifyExecutionFailure(ex), "Stripe Checkout session creation failed.", ex);
+        }
+
+        if (session == null || isBlank(session.getId())) {
+            throw new ProviderExecutionException(INVALID_RESPONSE, "Stripe returned no Checkout session id.");
+        }
+
+        return session;
+    }
+
+    private Session retrieveCheckoutSession(final PaymentContext context, final String sessionId) {
+        final Session session;
+        try {
+            session = stripeClient(context.provider().config()).v1().checkout().sessions().retrieve(sessionId);
+        } catch (StripeException ex) {
+            throw new ProviderExecutionException(
+                    classifyExecutionFailure(ex), "Stripe Checkout session retrieval failed.", ex);
+        }
+
+        if (session == null || !sessionId.equals(session.getId())) {
+            throw new ProviderExecutionException(INVALID_RESPONSE, "Stripe returned a different Checkout session.");
+        }
+
+        try {
+            ensureSessionMatchesTransaction(session, context.transaction().id());
+        } catch (ProviderValidationException ex) {
+            throw new ProviderExecutionException(INVALID_RESPONSE, "Stripe Checkout session transaction mismatch.", ex);
+        }
+
+        return session;
     }
 
     private SessionCreateParams checkoutSessionParams(final PaymentContext context) {
@@ -311,21 +369,36 @@ public class StripePaymentProvider implements PaymentProvider, ProviderConfigSup
         }
     }
 
-    private static Map<String, Object> sessionData(final Session session) {
+    private static Map<String, Object> sessionData(final Session session, final Map<String, Object> previousData) {
         final Map<String, Object> data = new LinkedHashMap<>();
         putIfPresent(data, "checkoutSessionId", session.getId());
-        putIfPresent(data, "paymentIntentId", session.getPaymentIntent());
+        if (!isBlank(session.getPaymentIntent())) {
+            data.put("paymentIntentId", session.getPaymentIntent());
+        } else if (previousData != null && previousData.get("paymentIntentId") instanceof String knownId
+                && !isBlank(knownId)) {
+            data.put("paymentIntentId", knownId);
+        }
+
         putIfPresent(data, "paymentStatus", session.getPaymentStatus());
         putIfPresent(data, "status", session.getStatus());
         return Map.copyOf(data);
     }
 
-    private static Map<String, Object> webhookData(final Event event, final JsonObject stripeObject) {
+    private static Map<String, Object> webhookData(
+            final Event event, final JsonObject stripeObject, final Map<String, Object> previousData) {
         final Map<String, Object> data = new LinkedHashMap<>();
         putIfPresent(data, "eventId", event.getId());
         putIfPresent(data, "eventType", event.getType());
         putIfPresent(data, "stripeObjectId", string(stripeObject, "id"));
-        putIfPresent(data, "paymentIntentId", string(stripeObject, "payment_intent"));
+        putIfPresent(data, "checkoutSessionId", string(stripeObject, "id"));
+        final String paymentIntentId = string(stripeObject, "payment_intent");
+        if (!isBlank(paymentIntentId)) {
+            data.put("paymentIntentId", paymentIntentId);
+        } else if (previousData != null && previousData.get("paymentIntentId") instanceof String knownId
+                && !isBlank(knownId)) {
+            data.put("paymentIntentId", knownId);
+        }
+
         putIfPresent(data, "paymentStatus", string(stripeObject, "payment_status"));
         putIfPresent(data, "status", string(stripeObject, "status"));
         return Map.copyOf(data);

@@ -169,6 +169,23 @@ class StripePaymentProviderTest {
     }
 
     @Test
+    void pendingWebhookRetainsKnownPaymentIntentWithoutCopyingOldErrors() throws Exception {
+        final UUID transactionId = UUID.randomUUID();
+        final String body = payload(transactionId, "unpaid").replace("\"payment_intent\":\"pi_test\",", "");
+        final WebhookRequest request = request(body, signature(body, WEBHOOK_SECRET));
+        final PaymentWebhookContext original = context(transactionId, request);
+        final PaymentWebhookContext context = new PaymentWebhookContext(
+                new PaymentTransaction(transactionId, PaymentTransactionStatus.PENDING,
+                        Map.of("paymentIntentId", "pi_known", "error", "old refusal")),
+                original.provider(), request);
+
+        final PaymentWebhookResult result = provider.handleWebhook(context);
+
+        assertThat(result.pspData()).containsEntry("paymentIntentId", "pi_known")
+                .containsEntry("checkoutSessionId", "cs_test").doesNotContainKey("error");
+    }
+
+    @Test
     void handleWebhookRejectsInvalidSignature() {
         final UUID transactionId = UUID.randomUUID();
         final String payload = payload(transactionId, "paid");
