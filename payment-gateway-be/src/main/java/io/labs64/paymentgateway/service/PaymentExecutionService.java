@@ -115,8 +115,10 @@ public class PaymentExecutionService {
             transaction = active.get();
             session = checkoutSessionService.findByPaymentTransactionId(tenantId, transaction.getId()).orElse(null);
 
-            if ((draft == null) != (session == null)
-                    || (draft != null && !Objects.equals(draft.payload(), session.getPayload()))) {
+            if ((draft == null) != (session == null)) {
+                throw new ConflictException(msg.activeAttemptConflict());
+            }
+            if (draft != null && session != null && !Objects.equals(draft.payload(), session.getPayload())) {
                 throw new ConflictException(msg.activeAttemptConflict());
             }
         } else {
