@@ -30,6 +30,7 @@ import com.paypal.sdk.models.CaptureStatus;
 import com.paypal.sdk.models.CheckoutPaymentIntent;
 import com.paypal.sdk.models.CreateOrderInput;
 import com.paypal.sdk.models.FulfillmentType;
+import com.paypal.sdk.models.GetOrderInput;
 import com.paypal.sdk.models.ItemCategory;
 import com.paypal.sdk.models.ItemRequest;
 import com.paypal.sdk.models.LinkDescription;
@@ -182,16 +183,49 @@ public class PaypalPaymentProvider implements PaymentProvider, ProviderConfigSup
             throw new ProviderValidationException("PayPal checkout session is required.");
         }
 
-        final Order order = createOrder(context);
-        final String orderId = requireOrderId(order);
-        final String approveUrl = requireApproveUrl(order);
+        final PaypalServerSdkClient client = client(context.provider().config());
+        final Map<String, Object> savedData = context.transaction().pspData();
+        final Object savedId = savedData != null ? savedData.get(ORDER_ID) : null;
+        final String orderId;
+        if (savedId == null) {
+            orderId = requireOrderId(createOrder(context, client));
+        } else if (savedId instanceof String id && StringUtils.isNotBlank(id)) {
+            orderId = id;
+        } else {
+            throw new ProviderExecutionException(INVALID_RESPONSE, "Stored PayPal order id is invalid.");
+        }
 
-        return new PaymentResult(
-                provider(),
-                PaymentTransactionStatus.PENDING,
-                Map.of(ORDER_ID, orderId, "status", status(order)),
-                new StatusDetails(AWAITING_CUSTOMER, "PayPal order is waiting for buyer approval."),
-                new PaymentNextAction(PaymentNextActionType.REDIRECT, Map.of("url", approveUrl)));
+        // Read current state even when create replayed an earlier idempotent response.
+        final Order order = retrieveOrder(client, orderId);
+        final String orderStatus = status(order);
+        final Map<String, Object> data = new LinkedHashMap<>();
+        data.put(ORDER_ID, orderId);
+        data.put("status", orderStatus);
+        if (savedData != null && savedData.get("captureId") instanceof String captureId
+                && StringUtils.isNotBlank(captureId)) {
+            data.put("captureId", captureId);
+        }
+
+
+        return switch (orderStatus) {
+            case "CREATED", "SAVED", "PAYER_ACTION_REQUIRED" -> new PaymentResult(
+                    provider(), PaymentTransactionStatus.PENDING, data,
+                    new StatusDetails(AWAITING_CUSTOMER, "PayPal order is waiting for buyer approval."),
+                    approvalAction(order, context.nextAction()));
+            case "APPROVED" -> new PaymentResult(
+                    provider(), PaymentTransactionStatus.PENDING, data,
+                    new StatusDetails(PROCESSING, "PayPal order is approved and awaiting capture."), null);
+            case "COMPLETED" -> {
+                final OrdersCapture capture = requireCapture(order);
+
+                yield new PaymentResult(provider(), captureStatus(capture.getStatus()),
+                        captureData(orderId, order, capture), toStatusDetails(capture), null);
+            }
+            case "VOIDED" -> new PaymentResult(
+                    provider(), PaymentTransactionStatus.FAILED, data,
+                    new StatusDetails(CANCELLED, "PayPal confirmed that the order is voided."), null);
+            default -> throw new ProviderExecutionException(INVALID_RESPONSE, "PayPal returned an unsupported order state.");
+        };
     }
 
     @Override
@@ -211,14 +245,13 @@ public class PaypalPaymentProvider implements PaymentProvider, ProviderConfigSup
 
     @Override
     public PaymentResult cancelCheckout(final ProviderCheckoutContext context) {
-        final String orderId = requireMatchingOrderId(context);
-        final Map<String, Object> pspData = Map.of(ORDER_ID, orderId, "status", "CANCELLED");
+        requireMatchingOrderId(context);
 
         return new PaymentResult(
                 provider(),
-                PaymentTransactionStatus.FAILED,
-                pspData,
-                new StatusDetails(CANCELLED, "PayPal checkout was cancelled by the buyer."),
+                PaymentTransactionStatus.PENDING,
+                context.transaction().pspData(),
+                new StatusDetails(CANCELLED, "Buyer left PayPal checkout; the order may still be payable."),
                 redirectToSessionPayload(context, CANCEL_URL));
     }
 
@@ -254,20 +287,56 @@ public class PaypalPaymentProvider implements PaymentProvider, ProviderConfigSup
         return new PaymentWebhookResult(
                 provider(),
                 status,
-                webhookData(payload, resource),
+                webhookData(payload, resource, context.transaction().pspData()),
                 webhookStatusDetails(eventType, status));
     }
 
-    private Order createOrder(final PaymentContext context) {
+    private Order retrieveOrder(final PaypalServerSdkClient client, final String orderId) {
+        final Order order;
+        try {
+            order = client.getOrdersController()
+                    .getOrder(new GetOrderInput.Builder(orderId).build()).getResult();
+        } catch (ApiException | IOException ex) {
+            throw new ProviderExecutionException(
+                    classifyExecutionFailure(ex), "PayPal order retrieval failed.", ex);
+        }
+
+        if (order == null || !orderId.equals(order.getId())) {
+            throw new ProviderExecutionException(INVALID_RESPONSE, "PayPal returned a different order.");
+        }
+
+        return order;
+    }
+
+    private static PaymentNextAction approvalAction(final Order order, final PaymentNextAction savedAction) {
+        if (order.getLinks() != null) {
+            final Optional<String> approvalUrl = order.getLinks().stream()
+                    .filter(link -> APPROVE_REL.equalsIgnoreCase(link.getRel())
+                            || "payer-action".equalsIgnoreCase(link.getRel()))
+                    .map(LinkDescription::getHref)
+                    .filter(StringUtils::isNotBlank)
+                    .findFirst();
+
+            if (approvalUrl.isPresent()) {
+                return new PaymentNextAction(PaymentNextActionType.REDIRECT, Map.of("url", approvalUrl.get()));
+            }
+        }
+
+        if (savedAction != null && PaymentNextActionType.REDIRECT.equals(savedAction.type())) {
+            return savedAction;
+        }
+
+        throw new ProviderExecutionException(INVALID_RESPONSE, "PayPal returned no approval link.");
+    }
+
+    private Order createOrder(final PaymentContext context, final PaypalServerSdkClient client) {
         final CreateOrderInput input = new CreateOrderInput.Builder(CONTENT_TYPE_JSON, toOrderRequest(context))
                 .prefer(PREFER_REPRESENTATION)
                 .paypalRequestId(context.transaction().id().toString())
                 .build();
 
         try {
-            final ApiResponse<Order> response = client(context.provider().config())
-                    .getOrdersController()
-                    .createOrder(input);
+            final ApiResponse<Order> response = client.getOrdersController().createOrder(input);
             return response.getResult();
         } catch (ApiException | IOException ex) {
             throw new ProviderExecutionException(
@@ -569,22 +638,6 @@ public class PaypalPaymentProvider implements PaymentProvider, ProviderConfigSup
         return order.getId();
     }
 
-    private static String requireApproveUrl(final Order order) {
-        if (order == null || order.getLinks() == null) {
-            throw new ProviderExecutionException(
-                    INVALID_RESPONSE,
-                    "PayPal order creation returned no approval link.");
-        }
-        return order.getLinks().stream()
-                .filter(link -> APPROVE_REL.equalsIgnoreCase(link.getRel()))
-                .map(LinkDescription::getHref)
-                .filter(StringUtils::isNotBlank)
-                .findFirst()
-                .orElseThrow(() -> new ProviderExecutionException(
-                        INVALID_RESPONSE,
-                        "PayPal order creation returned no approval link."));
-    }
-
     private static OrdersCapture requireCapture(final Order order) {
         if (order == null || order.getPurchaseUnits() == null) {
             throw new ProviderExecutionException(
@@ -827,7 +880,7 @@ public class PaypalPaymentProvider implements PaymentProvider, ProviderConfigSup
                 orderId);
         final OrdersCapture capture = requireCapture(order);
         final PaymentTransactionStatus status = captureStatus(capture.getStatus());
-        final Map<String, Object> data = new LinkedHashMap<>(webhookData(payload, resource));
+        final Map<String, Object> data = new LinkedHashMap<>(webhookData(payload, resource, context.transaction().pspData()));
         data.putAll(captureData(orderId, order, capture));
         return new PaymentWebhookResult(
                 provider(),
@@ -838,14 +891,62 @@ public class PaypalPaymentProvider implements PaymentProvider, ProviderConfigSup
 
     private static Map<String, Object> webhookData(
             final JsonObject payload,
-            final JsonObject resource) {
+            final JsonObject resource,
+            final Map<String, Object> previousData) {
         final Map<String, Object> data = new LinkedHashMap<>();
         putIfPresent(data, "eventId", string(payload, "id"));
         putIfPresent(data, "eventType", string(payload, "event_type"));
         putIfPresent(data, "resourceId", string(resource, "id"));
         putIfPresent(data, "paypalStatus", string(resource, "status"));
-        putIfPresent(data, ORDER_ID, relatedOrderId(resource));
+        final String eventType = string(payload, "event_type");
+        final boolean orderEvent = eventType != null && eventType.startsWith("CHECKOUT.ORDER.");
+        final String orderId = orderEvent ? string(resource, "id") : relatedOrderId(resource);
+        if (StringUtils.isNotBlank(orderId)) {
+            data.put(ORDER_ID, orderId);
+        } else if (previousData != null && previousData.get(ORDER_ID) instanceof String knownOrderId
+                && StringUtils.isNotBlank(knownOrderId)) {
+            data.put(ORDER_ID, knownOrderId);
+        }
+
+        if (eventType != null && eventType.startsWith("PAYMENT.CAPTURE.")) {
+            putIfPresent(data, "captureId", string(resource, "id"));
+            putIfPresent(data, "captureStatus", string(resource, "status"));
+        } else if (orderEvent) {
+            final JsonObject capture = firstOrderCapture(resource);
+            putIfPresent(data, "captureId", string(capture, "id"));
+            putIfPresent(data, "captureStatus", string(capture, "status"));
+            if (!data.containsKey("captureId") && previousData != null
+                    && previousData.get("captureId") instanceof String knownCaptureId
+                    && StringUtils.isNotBlank(knownCaptureId)) {
+                data.put("captureId", knownCaptureId);
+            }
+        }
+
         return Map.copyOf(data);
+    }
+
+    private static JsonObject firstOrderCapture(final JsonObject order) {
+        final JsonArray purchaseUnits = array(order, "purchase_units");
+        if (purchaseUnits == null) {
+            return null;
+        }
+
+        for (final JsonElement unit : purchaseUnits) {
+            if (!unit.isJsonObject()) {
+                continue;
+            }
+
+            final JsonArray captures = array(object(unit.getAsJsonObject(), "payments"), "captures");
+            if (captures != null) {
+                for (final JsonElement capture : captures) {
+                    if (capture.isJsonObject()) {
+                        return capture.getAsJsonObject();
+                    }
+                }
+            }
+        }
+
+        return null;
     }
 
     private static String relatedOrderId(final JsonObject resource) {
