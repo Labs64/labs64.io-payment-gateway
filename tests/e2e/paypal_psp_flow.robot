@@ -109,8 +109,8 @@ Keep PayPal transaction pending when create-order result is unavailable
     ${response}=    Pay Payment    ${payment_id}    ${PAYPAL_PSP_SESSION}    checkout=${checkout}
     Response Status Should Be    ${response}    200
     Should Be Equal As Strings    ${response.json()}[paymentTransaction][status]    PENDING
-    Should Be Equal As Strings    ${response.json()}[paymentTransaction][statusDetails][code]    PROVIDER_UNAVAILABLE
-    Should Contain    ${response.json()}[paymentTransaction][statusDetails][message]    definitive payment result
+    Should Be Equal As Strings    ${response.json()}[paymentTransaction][statusDetails][code]    RECONCILIATION_REQUIRED
+    Should Contain    ${response.json()}[paymentTransaction][statusDetails][message]    requires reconciliation before retrying
     Should Be Equal    ${response.json()}[nextAction]    ${None}
     PSP API Request Count Should Be    POST    ${PAYPAL_ORDERS_API_PATH}    1
     PayPal Payment Should Have Status    ${payment_id}    READY
@@ -126,6 +126,7 @@ Reject incomplete successful PayPal order response
     Should Be Equal As Strings    ${response.json()}[paymentTransaction][statusDetails][code]    PROVIDER_RESPONSE_INVALID
     Should Contain    ${response.json()}[paymentTransaction][statusDetails][message]    invalid response
     Should Be Equal    ${response.json()}[nextAction]    ${None}
+    Should Be Equal As Strings    ${response.json()}[paymentTransaction][pspData][orderId]    PAYPAL-ORDER-INCOMPLETE
     PSP API Request Count Should Be    POST    ${PAYPAL_ORDERS_API_PATH}    1
     PayPal Payment Should Have Status    ${payment_id}    READY
 
@@ -134,6 +135,7 @@ Complete PayPal browser return through capture API
     [Tags]    payment-gateway    regression    psp-stub    paypal    checkout-return
     ${payment_id}    ${transaction_id}    ${pay_result}    ${return_url}    ${cancel_url}    ${checkout_session_id}=
     ...    Create Pending PayPal Payment
+    Register PSP Stub Mapping From File    ${PAYPAL_MAPPING_DIRECTORY}/overrides/paypal-approved-order.json
     ${query}=    Create Dictionary    token=${PAYPAL_ORDER_ID}    PayerID=PAYPAL-PAYER-PSP-STUB
     ${response}=    Return Provider Checkout Session
     ...    ${PAYPAL_PROVIDER}
@@ -183,6 +185,7 @@ Keep PayPal browser return pending when capture result is unavailable
     [Tags]    payment-gateway    regression    psp-stub    paypal    checkout-return    error-path
     ${payment_id}    ${transaction_id}    ${pay_result}    ${return_url}    ${cancel_url}    ${checkout_session_id}=
     ...    Create Pending PayPal Payment
+    Register PSP Stub Mapping From File    ${PAYPAL_MAPPING_DIRECTORY}/overrides/paypal-approved-order.json
     Register PayPal Capture Error Stub    ${PAYPAL_ORDER_ID}
     ${query}=    Create Dictionary    token=${PAYPAL_ORDER_ID}
     ${response}=    Return Provider Checkout Session
@@ -195,8 +198,8 @@ Keep PayPal browser return pending when capture result is unavailable
     ${transaction_response}=    Get Payment Transaction    ${transaction_id}    ${PAYPAL_PSP_SESSION}
     Response Status Should Be    ${transaction_response}    200
     Should Be Equal As Strings    ${transaction_response.json()}[status]    PENDING
-    Should Be Equal As Strings    ${transaction_response.json()}[statusDetails][code]    PROVIDER_UNAVAILABLE
-    Should Contain    ${transaction_response.json()}[statusDetails][message]    definitive payment result
+    Should Be Equal As Strings    ${transaction_response.json()}[statusDetails][code]    RECONCILIATION_REQUIRED
+    Should Contain    ${transaction_response.json()}[statusDetails][message]    requires reconciliation before retrying
     PayPal Payment Should Have Status    ${payment_id}    READY
 
 Cancel PayPal browser checkout
@@ -236,13 +239,14 @@ Capture approved PayPal order from verified webhook
     [Tags]    payment-gateway    regression    psp-stub    paypal    webhook
     ${payment_id}    ${transaction_id}    ${pay_result}    ${return_url}    ${cancel_url}    ${checkout_session_id}=
     ...    Create Pending PayPal Payment
+    Register PSP Stub Mapping From File    ${PAYPAL_MAPPING_DIRECTORY}/overrides/paypal-approved-order.json
     ${response}    ${event_id}=    Send Verified PayPal Webhook
     ...    ${transaction_id}
     ...    CHECKOUT.ORDER.APPROVED
     ...    APPROVED
     ...    order_resource=${TRUE}
     Response Status Should Be    ${response}    200
-    PayPal Transaction Should Have Status    ${transaction_id}    SUCCESS
+    Wait Until Keyword Succeeds    15 s    200 ms    PayPal Transaction Should Have Status    ${transaction_id}    SUCCESS
     PayPal Payment Should Have Status    ${payment_id}    CLOSED
     ${transaction_response}=    Get Payment Transaction    ${transaction_id}    ${PAYPAL_PSP_SESSION}
     Should Be Equal As Strings    ${transaction_response.json()}[pspData][eventType]    CHECKOUT.ORDER.APPROVED
@@ -271,7 +275,7 @@ Complete payment from verified PayPal capture webhook
     ...    PAYMENT.CAPTURE.COMPLETED
     ...    COMPLETED
     Response Status Should Be    ${response}    200
-    PayPal Transaction Should Have Status    ${transaction_id}    SUCCESS
+    Wait Until Keyword Succeeds    15 s    200 ms    PayPal Transaction Should Have Status    ${transaction_id}    SUCCESS
     PayPal Payment Should Have Status    ${payment_id}    CLOSED
     ${transaction_response}=    Get Payment Transaction    ${transaction_id}    ${PAYPAL_PSP_SESSION}
     Should Be Equal As Strings    ${transaction_response.json()}[pspData][eventId]    ${event_id}
@@ -291,6 +295,7 @@ Fail payment from verified PayPal denied webhook
     ...    PAYMENT.CAPTURE.DENIED
     ...    DENIED
     Response Status Should Be    ${response}    200
+    Wait Until Keyword Succeeds    15 s    200 ms    PayPal Transaction Should Have Status    ${transaction_id}    FAILED
     ${transaction_response}=    Get Payment Transaction    ${transaction_id}    ${PAYPAL_PSP_SESSION}
     Response Status Should Be    ${transaction_response}    200
     Should Be Equal As Strings    ${transaction_response.json()}[status]    FAILED
@@ -332,18 +337,20 @@ Ignore late PayPal failure after successful terminal webhook
     ...    PAYMENT.CAPTURE.COMPLETED
     ...    COMPLETED
     Response Status Should Be    ${success_response}    200
+    Wait Until Keyword Succeeds    15 s    200 ms    PayPal Transaction Should Have Status    ${transaction_id}    SUCCESS
     ${failure_response}    ${failure_event_id}=    Send Verified PayPal Webhook
     ...    ${transaction_id}
     ...    PAYMENT.CAPTURE.DENIED
     ...    DENIED
     Response Status Should Be    ${failure_response}    200
+    Wait Until Keyword Succeeds    15 s    200 ms    PayPal Transaction Should Have Status    ${transaction_id}    SUCCESS
     ${transaction_response}=    Get Payment Transaction    ${transaction_id}    ${PAYPAL_PSP_SESSION}
     Response Status Should Be    ${transaction_response}    200
     Should Be Equal As Strings    ${transaction_response.json()}[status]    SUCCESS
     Should Be Equal As Strings    ${transaction_response.json()}[pspData][eventId]    ${success_event_id}
     Should Be Equal As Strings    ${transaction_response.json()}[pspData][eventType]    PAYMENT.CAPTURE.COMPLETED
     PayPal Payment Should Have Status    ${payment_id}    CLOSED
-    PSP API Request Count Should Be    POST    ${PAYPAL_WEBHOOK_VERIFY_API_PATH}    1
+    PSP API Request Count Should Be    POST    ${PAYPAL_WEBHOOK_VERIFY_API_PATH}    2
 
 *** Keywords ***
 Prepare PayPal PSP Stub Test

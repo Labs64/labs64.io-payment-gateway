@@ -1,0 +1,10 @@
+{
+  "name": "PayPal - order approved for capture",
+  "priority": 1,
+  "request": {"method": "GET", "urlPath": "/v2/checkout/orders/PAYPAL-ORDER-PSP-STUB"},
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "jsonBody": {"id": "PAYPAL-ORDER-PSP-STUB", "status": "APPROVED"}
+  }
+}
