@@ -2,11 +2,15 @@ package io.labs64.paymentgateway.controller;
 
 import java.util.UUID;
 
+import io.labs64.authcontext.core.AuthContext;
 import io.labs64.authcontext.core.AuthContextHolder;
+import io.labs64.paymentgateway.api.PaymentTransactionsApi;
 import io.labs64.paymentgateway.entity.PaymentTransactionEntity;
 import io.labs64.paymentgateway.mapper.PaymentTransactionMapper;
 import io.labs64.paymentgateway.model.PaymentTransaction;
 import io.labs64.paymentgateway.model.PaymentTransactionStatus;
+import io.labs64.paymentgateway.model.PaymentTransactionsResponse;
+import io.labs64.paymentgateway.model.ResolvePaymentTransactionRequest;
 import io.labs64.paymentgateway.service.PaymentTransactionService;
 import io.labs64.paymentgateway.service.filter.PaymentTransactionFilter;
 import lombok.RequiredArgsConstructor;
@@ -16,9 +20,6 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.RestController;
-
-import io.labs64.paymentgateway.api.PaymentTransactionsApi;
-import io.labs64.paymentgateway.model.PaymentTransactionsResponse;
 
 @Slf4j
 @RestController
@@ -58,5 +59,15 @@ public class PaymentTransactionController implements PaymentTransactionsApi {
         final PaymentTransaction response = mapper.toDto(entity);
 
         return ResponseEntity.ok(response);
+    }
+
+    @Override
+    public ResponseEntity<PaymentTransaction> resolvePaymentTransaction(final UUID paymentTransactionId,
+            final ResolvePaymentTransactionRequest request) {
+        final AuthContext auth = AuthContextHolder.require();
+        final PaymentTransactionEntity entity = service.resolve(auth.tenantId(), paymentTransactionId,
+                PaymentTransactionStatus.valueOf(request.getStatus().getValue()), request.getReason(), auth.userId());
+
+        return ResponseEntity.ok(mapper.toDto(entity));
     }
 }

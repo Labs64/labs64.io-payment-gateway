@@ -75,6 +75,19 @@ class PaymentTransactionMapperTest {
         assertThat(response.getItems().get(0).getPaymentId()).isEqualTo(entity.getPayment().getId());
     }
 
+    @Test
+    void leaseExpiryWithTokenUsesDatabaseFormulaRatherThanJvmClock() {
+        final PaymentTransactionEntity entity = transaction();
+        entity.setStatus(PaymentTransactionStatus.PENDING);
+        entity.setProviderCallInProgress(true);
+        entity.getPayment().setLeaseToken(UUID.randomUUID());
+        entity.getPayment().setLeaseExpiresAt(OffsetDateTime.now().minusHours(1));
+        entity.setAbandonedProviderCall(false);
+        assertThat(mapper.toDto(entity).getStatusDetails().getCode()).isEqualTo("CARD_EXPIRED");
+        entity.setAbandonedProviderCall(true);
+        assertThat(mapper.toDto(entity).getStatusDetails().getCode()).isEqualTo("RECONCILIATION_REQUIRED");
+    }
+
     private static PaymentTransactionEntity transaction() {
         final OffsetDateTime now = OffsetDateTime.now();
         return PaymentTransactionEntity.builder()

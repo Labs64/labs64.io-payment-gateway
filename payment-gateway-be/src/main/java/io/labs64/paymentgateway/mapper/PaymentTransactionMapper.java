@@ -1,9 +1,12 @@
 package io.labs64.paymentgateway.mapper;
 
+import java.util.UUID;
+import java.util.stream.StreamSupport;
+
 import io.labs64.paymentgateway.entity.PaymentTransactionEntity;
 import io.labs64.paymentgateway.model.PaymentTransaction;
 import io.labs64.paymentgateway.model.PaymentTransactionsResponse;
-import java.util.UUID;
+import io.labs64.paymentgateway.model.StatusDetails;
 import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
 import org.springframework.data.domain.Page;
@@ -16,7 +19,12 @@ public interface PaymentTransactionMapper {
 
     @Mapping(target = "$schema", ignore = true)
     @Mapping(target = "paymentId", expression = "java(resolvePaymentId(entity))")
+    @Mapping(target = "statusDetails", expression = "java(resolveStatusDetails(entity))")
     PaymentTransaction toDto(PaymentTransactionEntity entity);
+
+    default StatusDetails resolveStatusDetails(final PaymentTransactionEntity entity) {
+        return EffectiveTransactionStatus.details(entity);
+    }
 
     default UUID resolvePaymentId(final PaymentTransactionEntity entity) {
         if (entity == null) {
@@ -41,7 +49,7 @@ public interface PaymentTransactionMapper {
 
     default PaymentTransactionsResponse toPaymentTransactionsResponseFromIterable(final Iterable<PaymentTransactionEntity> entities) {
         final PaymentTransactionsResponse response = new PaymentTransactionsResponse();
-        response.setItems(java.util.stream.StreamSupport.stream(entities.spliterator(), false)
+        response.setItems(StreamSupport.stream(entities.spliterator(), false)
                 .map(this::toDto)
                 .toList());
         return response;

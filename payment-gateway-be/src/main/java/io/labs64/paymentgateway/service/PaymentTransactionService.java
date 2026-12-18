@@ -5,6 +5,7 @@ import java.util.UUID;
 import java.util.function.Consumer;
 
 import io.labs64.paymentgateway.entity.PaymentTransactionEntity;
+import io.labs64.paymentgateway.model.PaymentTransactionStatus;
 import io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure;
 import io.labs64.paymentgateway.psp.spi.ProviderResult;
 import io.labs64.paymentgateway.service.filter.PaymentTransactionFilter;
@@ -34,6 +35,10 @@ public interface PaymentTransactionService {
      * @throws io.labs64.paymentgateway.exception.NotFoundException when transaction does not exist for the tenant
      */
     PaymentTransactionEntity get(String tenantId, UUID id);
+
+    /** Records an operator-confirmed outcome for a transaction awaiting reconciliation. */
+    PaymentTransactionEntity resolve(String tenantId, UUID id,
+            PaymentTransactionStatus status, String reason, String actor);
 
     /**
      * Lists payment transactions for a tenant using optional filters.
@@ -100,7 +105,8 @@ public interface PaymentTransactionService {
 
     /**
      * Applies a normalized provider result to a payment transaction under a
-     * database write lock. Terminal transactions are left unchanged.
+     * database write lock. SUCCESS is never downgraded. A confirmed provider
+     * SUCCESS may correct a previous FAILED result; other FAILED updates are ignored.
      *
      * @param transaction payment transaction used to identify the locked entity
      * @param result normalized provider result
@@ -109,4 +115,15 @@ public interface PaymentTransactionService {
     PaymentTransactionEntity applyResult(
             PaymentTransactionEntity transaction,
             ProviderResult result);
+
+    /**
+     * Applies an execute result, rejecting stale PENDING snapshots. Confirmed terminal
+     * outcomes use the existing transition rules even when the version changed.
+     */
+    PaymentTransitionOutcome applyExecutionResult(
+            PaymentTransactionEntity transaction, ProviderResult result, Long expectedVersion);
+
+    /** Records a technical execute failure only if its pre-provider snapshot is still current. */
+    PaymentTransitionOutcome recordExecutionFailure(
+            PaymentTransactionEntity transaction, ProviderExecutionFailure failure, Long expectedVersion);
 }

@@ -1,0 +1,18 @@
+{
+  "name": "PayPal - get incomplete order",
+  "request": {
+    "method": "GET",
+    "urlPath": "/v2/checkout/orders/PAYPAL-ORDER-INCOMPLETE"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "jsonBody": {
+      "id": "PAYPAL-ORDER-INCOMPLETE",
+      "status": "CREATED",
+      "links": []
+    }
+  }
+}

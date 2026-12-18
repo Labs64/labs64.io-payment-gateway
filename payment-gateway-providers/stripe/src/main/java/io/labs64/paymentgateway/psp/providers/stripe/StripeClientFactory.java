@@ -20,7 +20,10 @@ public final class StripeClientFactory {
     }
 
     public StripeClient create(final String apiKey) {
-        final StripeClient.StripeClientBuilder builder = StripeClient.builder().setApiKey(apiKey);
+        final StripeClient.StripeClientBuilder builder = StripeClient.builder().setApiKey(apiKey)
+                .setConnectTimeout(properties.connectTimeoutMs())
+                .setReadTimeout(properties.readTimeoutMs())
+                .setMaxNetworkRetries(0);
 
         if (properties.apiBaseUrl() != null) {
             builder.setApiBase(properties.apiBaseUrl().toString());

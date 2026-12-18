@@ -6,11 +6,6 @@ import java.util.UUID;
 
 import io.labs64.paymentgateway.model.PaymentTransactionStatus;
 import io.labs64.paymentgateway.model.StatusDetails;
-import org.hibernate.annotations.CreationTimestamp;
-import org.hibernate.annotations.JdbcTypeCode;
-import org.hibernate.annotations.UpdateTimestamp;
-import org.hibernate.type.SqlTypes;
-
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -23,6 +18,7 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.JoinColumns;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.EqualsAndHashCode;
@@ -30,6 +26,11 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 import lombok.ToString;
+import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.Formula;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.annotations.UpdateTimestamp;
+import org.hibernate.type.SqlTypes;
 
 /**
  * JPA entity representing a payment transaction.
@@ -49,6 +50,10 @@ public class PaymentTransactionEntity {
     @GeneratedValue(strategy = GenerationType.UUID)
     @Column(name = "id", updatable = false, nullable = false)
     private UUID id;
+
+    @Version
+    @Column(name = "version", nullable = false)
+    private Long version;
 
     @Column(name = "payment_id", nullable = false)
     private UUID paymentId;
@@ -75,6 +80,21 @@ public class PaymentTransactionEntity {
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "psp_data", columnDefinition = "jsonb")
     private Map<String, Object> pspData;
+
+    @Column(name = "provider_call_in_progress", nullable = false)
+    private boolean providerCallInProgress;
+
+    @Formula("(provider_call_in_progress AND NOT EXISTS (SELECT 1 FROM payment p WHERE p.id = payment_id AND p.lease_token IS NOT NULL AND p.lease_expires_at > clock_timestamp()))")
+    private boolean abandonedProviderCall;
+
+    @Column(name = "resolved_by")
+    private String resolvedBy;
+
+    @Column(name = "resolved_at")
+    private OffsetDateTime resolvedAt;
+
+    @Column(name = "resolution_reason")
+    private String resolutionReason;
 
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)

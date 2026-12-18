@@ -1,6 +1,7 @@
 package io.labs64.paymentgateway.psp.providers.paypal;
 
 import java.net.URI;
+import java.util.concurrent.TimeUnit;
 
 import com.paypal.sdk.Environment;
 import com.paypal.sdk.PaypalServerSdkClient;
@@ -16,8 +17,11 @@ public final class PaypalClientFactory {
     private static final Logger log = LoggerFactory.getLogger(PaypalClientFactory.class);
 
     private final URI apiBaseUrl;
+    private final PaypalClientProperties properties;
+    private final OkHttpClient httpClient;
 
     public PaypalClientFactory(final PaypalClientProperties properties) {
+        this.properties = properties;
         this.apiBaseUrl = properties.apiBaseUrl();
 
         if (apiBaseUrl != null) {
@@ -26,6 +30,25 @@ public final class PaypalClientFactory {
             }
             log.info("PayPal SDK API base URL overridden: {}", apiBaseUrl);
         }
+        final OkHttpClient.Builder httpBuilder = new OkHttpClient.Builder()
+                .connectTimeout(properties.connectTimeoutMs(), TimeUnit.MILLISECONDS)
+                .readTimeout(properties.readTimeoutMs(), TimeUnit.MILLISECONDS)
+                .writeTimeout(properties.readTimeoutMs(), TimeUnit.MILLISECONDS)
+                .callTimeout((long) properties.connectTimeoutMs() + properties.readTimeoutMs(), TimeUnit.MILLISECONDS)
+                .retryOnConnectionFailure(false);
+        if (apiBaseUrl != null) {
+            final HttpUrl endpoint = HttpUrl.get(apiBaseUrl);
+            httpBuilder.addInterceptor(chain -> {
+                        final HttpUrl requestUrl = chain.request().url();
+                        final HttpUrl targetUrl = requestUrl.newBuilder()
+                                .scheme(endpoint.scheme())
+                                .host(endpoint.host())
+                                .port(endpoint.port())
+                                .build();
+                        return chain.proceed(chain.request().newBuilder().url(targetUrl).build());
+                    });
+        }
+        this.httpClient = httpBuilder.build();
     }
 
     public PaypalServerSdkClient create(
@@ -35,24 +58,14 @@ public final class PaypalClientFactory {
         final PaypalServerSdkClient.Builder builder = new PaypalServerSdkClient.Builder()
                 .environment(environment)
                 .clientCredentialsAuth(new ClientCredentialsAuthModel.Builder(clientId, clientSecret).build());
-
-        if (apiBaseUrl != null) {
-            final HttpUrl endpoint = HttpUrl.get(apiBaseUrl);
-            final OkHttpClient httpClient = new OkHttpClient.Builder()
-                    .addInterceptor(chain -> {
-                        final HttpUrl requestUrl = chain.request().url();
-                        final HttpUrl targetUrl = requestUrl.newBuilder()
-                                .scheme(endpoint.scheme())
-                                .host(endpoint.host())
-                                .port(endpoint.port())
-                                .build();
-                        return chain.proceed(chain.request().newBuilder().url(targetUrl).build());
-                    })
-                    .build();
-            builder.httpClientConfig(config -> config.httpClientInstance(httpClient));
-        }
+        // Do not let the SDK overwrite the explicit OkHttp timeouts with its defaults.
+        builder.httpClientConfig(config -> config.httpClientInstance(httpClient, false));
 
         return builder.build();
+    }
+
+    PaypalClientProperties properties() {
+        return properties;
     }
 
     String apiBaseUri(final PaypalServerSdkClient client) {

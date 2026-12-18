@@ -19,6 +19,8 @@ import org.springframework.stereotype.Repository;
 public class RedisIdempotencyRepository {
 
     private static final String KEY_PREFIX = "payment-gateway:idempotency:";
+    private static final DefaultRedisScript<Long> RELEASE_SCRIPT = script(
+            "redis/idempotency/release.lua", Long.class);
     private static final DefaultRedisScript<List> START_OR_REPLAY_SCRIPT = script(
             "redis/idempotency/start-or-replay.lua", List.class);
     private static final DefaultRedisScript<String> COMPLETE_SCRIPT = script(
@@ -26,6 +28,11 @@ public class RedisIdempotencyRepository {
 
     private final StringRedisTemplate redisTemplate;
     private final PaymentGatewayProperties properties;
+
+    public void release(final IdempotencyContext context) {
+        redisTemplate.execute(RELEASE_SCRIPT, List.of(redisKey(context)),
+                context.requestHash(), context.executionToken());
+    }
 
     public StartResult startOrReplay(final IdempotencyContext context) {
         final List<?> result = redisTemplate.execute(
