@@ -15,6 +15,7 @@ public class ProviderExecutionMessages {
             case UNAVAILABLE -> msg.get("provider_execution.unavailable");
             case AUTHENTICATION_FAILED -> msg.get("provider_execution.authentication_failed");
             case INVALID_RESPONSE -> msg.get("provider_execution.invalid_response");
+            case RECONCILIATION_REQUIRED -> msg.get("provider_execution.reconciliation_required");
         };
     }
 
