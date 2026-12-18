@@ -1,5 +1,6 @@
 package io.labs64.paymentgateway.service;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -20,6 +21,7 @@ import io.labs64.paymentgateway.psp.spi.ProviderConfigField;
 import io.labs64.paymentgateway.psp.spi.ProviderConfigSupport;
 import io.labs64.paymentgateway.repository.PaymentProviderRepository;
 import io.labs64.paymentgateway.repository.PaymentRepository;
+import io.labs64.paymentgateway.repository.PaymentTransactionRepository;
 import io.labs64.paymentgateway.service.filter.PaymentProviderFilter;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -51,6 +53,9 @@ class PaymentProviderServiceImplTest {
 
     @Mock
     private PaymentRepository paymentRepository;
+
+    @Mock
+    private PaymentTransactionRepository paymentTransactionRepository;
 
     @Mock
     private PaymentProviderMessages msg;
@@ -151,7 +156,7 @@ class PaymentProviderServiceImplTest {
     void updateAppliesUpdaterAndSanitizesMergedConfig() {
         final PaymentProviderEntity entity = entity(PROVIDER);
         entity.setId(PAYMENT_PROVIDER_ID);
-        when(repository.findByTenantIdAndId(TENANT_ID, PAYMENT_PROVIDER_ID)).thenReturn(Optional.of(entity));
+        when(repository.findByTenantIdAndIdForUpdate(TENANT_ID, PAYMENT_PROVIDER_ID)).thenReturn(Optional.of(entity));
         when(paymentDefinitionService.findEnabled(PROVIDER)).thenReturn(Optional.of(definition(PROVIDER)));
         when(paymentProviders.getProvider(PROVIDER)).thenReturn(pspProvider);
 
@@ -164,6 +169,36 @@ class PaymentProviderServiceImplTest {
         assertThat(result.getConfig())
                 .containsEntry("apiKey", "raw")
                 .containsEntry("webhookSecret", "raw-secret");
+    }
+
+    @Test
+    void providerWithTransactionsCanBeDeactivatedWithoutChangingConfig() {
+        final PaymentProviderEntity entity = entity(PROVIDER);
+        when(repository.findByTenantIdAndIdForUpdate(TENANT_ID, PAYMENT_PROVIDER_ID)).thenReturn(Optional.of(entity));
+        when(paymentDefinitionService.findEnabled(PROVIDER)).thenReturn(Optional.of(definition(PROVIDER)));
+        when(paymentProviders.getProvider(PROVIDER)).thenReturn(pspProvider);
+        when(paymentTransactionRepository.existsByTenantAndProvider(TENANT_ID, PAYMENT_PROVIDER_ID)).thenReturn(true);
+        assertThat(service.update(TENANT_ID, PAYMENT_PROVIDER_ID, target -> target.setActive(false)).isActive()).isFalse();
+    }
+
+    @Test
+    void providerWithTransactionsRejectsConfigUpdate() {
+        final PaymentProviderEntity entity = entity(PROVIDER);
+        when(repository.findByTenantIdAndIdForUpdate(TENANT_ID, PAYMENT_PROVIDER_ID)).thenReturn(Optional.of(entity));
+        when(paymentDefinitionService.findEnabled(PROVIDER)).thenReturn(Optional.of(definition(PROVIDER)));
+        when(paymentTransactionRepository.existsByTenantAndProvider(TENANT_ID, PAYMENT_PROVIDER_ID)).thenReturn(true);
+        assertThatThrownBy(() -> service.update(TENANT_ID, PAYMENT_PROVIDER_ID,
+                target -> target.getConfig().put("apiKey", "different"))).isInstanceOf(ConflictException.class);
+    }
+
+    @Test
+    void providerWithoutTransactionsCanChangeConfiguration() {
+        final PaymentProviderEntity entity = entity(PROVIDER);
+        when(repository.findByTenantIdAndIdForUpdate(TENANT_ID, PAYMENT_PROVIDER_ID)).thenReturn(Optional.of(entity));
+        when(paymentDefinitionService.findEnabled(PROVIDER)).thenReturn(Optional.of(definition(PROVIDER)));
+        when(paymentProviders.getProvider(PROVIDER)).thenReturn(pspProvider);
+        assertThat(service.update(TENANT_ID, PAYMENT_PROVIDER_ID,
+                target -> target.getConfig().put("apiKey", "new-value")).getConfig()).containsEntry("apiKey", "new-value");
     }
 
     @Test
@@ -202,7 +237,7 @@ class PaymentProviderServiceImplTest {
     void deleteThrowsWhenPaymentProviderIsLinkedToPayments() {
         final PaymentProviderEntity entity = entity(PROVIDER);
         entity.setId(PAYMENT_PROVIDER_ID);
-        when(repository.findByTenantIdAndId(TENANT_ID, PAYMENT_PROVIDER_ID)).thenReturn(Optional.of(entity));
+        when(repository.findByTenantIdAndIdForUpdate(TENANT_ID, PAYMENT_PROVIDER_ID)).thenReturn(Optional.of(entity));
         when(paymentRepository.existsByTenantIdAndPaymentProviderId(TENANT_ID, entity.getId())).thenReturn(true);
         when(msg.cannotDeleteWithPayments(PROVIDER)).thenReturn("linked");
 
@@ -212,7 +247,7 @@ class PaymentProviderServiceImplTest {
 
     @Test
     void deleteReturnsFalseWhenPaymentProviderDoesNotExist() {
-        when(repository.findByTenantIdAndId(TENANT_ID, PAYMENT_PROVIDER_ID)).thenReturn(Optional.empty());
+        when(repository.findByTenantIdAndIdForUpdate(TENANT_ID, PAYMENT_PROVIDER_ID)).thenReturn(Optional.empty());
 
         assertThat(service.delete(TENANT_ID, PAYMENT_PROVIDER_ID)).isFalse();
     }
@@ -221,7 +256,7 @@ class PaymentProviderServiceImplTest {
     void deleteReturnsTrueWhenRepositoryDeletesRecord() {
         final PaymentProviderEntity entity = entity(PROVIDER);
         entity.setId(PAYMENT_PROVIDER_ID);
-        when(repository.findByTenantIdAndId(TENANT_ID, PAYMENT_PROVIDER_ID)).thenReturn(Optional.of(entity));
+        when(repository.findByTenantIdAndIdForUpdate(TENANT_ID, PAYMENT_PROVIDER_ID)).thenReturn(Optional.of(entity));
         when(paymentRepository.existsByTenantIdAndPaymentProviderId(TENANT_ID, entity.getId())).thenReturn(false);
         when(repository.deleteByTenantIdAndId(TENANT_ID, PAYMENT_PROVIDER_ID)).thenReturn(1);
 
@@ -245,7 +280,7 @@ class PaymentProviderServiceImplTest {
                 .active(true)
                 .name("Stripe")
                 .description("Cards")
-                .config(new java.util.LinkedHashMap<>(Map.of("apiKey", "raw")))
+                .config(new LinkedHashMap<>(Map.of("apiKey", "raw")))
                 .build();
     }
 
