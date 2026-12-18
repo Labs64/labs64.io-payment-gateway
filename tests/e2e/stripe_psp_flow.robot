@@ -85,8 +85,8 @@ Keep Stripe transaction pending when upstream result is unavailable
     ${response}=    Pay Payment    ${payment_id}    ${STRIPE_PSP_SESSION}    checkout=${checkout}
     Response Status Should Be    ${response}    200
     Should Be Equal As Strings    ${response.json()}[paymentTransaction][status]    PENDING
-    Should Be Equal As Strings    ${response.json()}[paymentTransaction][statusDetails][code]    PROVIDER_UNAVAILABLE
-    Should Contain    ${response.json()}[paymentTransaction][statusDetails][message]    definitive payment result
+    Should Be Equal As Strings    ${response.json()}[paymentTransaction][statusDetails][code]    RECONCILIATION_REQUIRED
+    Should Contain    ${response.json()}[paymentTransaction][statusDetails][message]    requires reconciliation before retrying
     Should Be Equal    ${response.json()}[nextAction]    ${None}
     Stripe Checkout Session Create Request Count Should Be    1
     Payment Should Have Status    ${payment_id}    READY
@@ -102,6 +102,7 @@ Reject incomplete successful Stripe response
     Should Be Equal As Strings    ${response.json()}[paymentTransaction][statusDetails][code]    PROVIDER_RESPONSE_INVALID
     Should Contain    ${response.json()}[paymentTransaction][statusDetails][message]    invalid response
     Should Be Equal    ${response.json()}[nextAction]    ${None}
+    Should Not Be Empty    ${response.json()}[paymentTransaction][pspData][checkoutSessionId]
     Stripe Checkout Session Create Request Count Should Be    1
     Payment Should Have Status    ${payment_id}    READY
 
@@ -184,6 +185,7 @@ Complete unpaid browser return later from a signed Stripe webhook
     ...    complete
     Response Status Should Be    ${response}    200
 
+    Wait Until Keyword Succeeds    15 s    200 ms    Transaction Should Have Status    ${transaction_id}    SUCCESS
     ${transaction_response}=    Get Payment Transaction    ${transaction_id}    ${STRIPE_PSP_SESSION}
     Response Status Should Be    ${transaction_response}    200
     Should Be Equal As Strings    ${transaction_response.json()}[status]    SUCCESS
@@ -204,6 +206,7 @@ Fail pending payment from a signed asynchronous Stripe webhook
     ...    complete
     Response Status Should Be    ${response}    200
 
+    Wait Until Keyword Succeeds    15 s    200 ms    Transaction Should Have Status    ${transaction_id}    FAILED
     ${transaction_response}=    Get Payment Transaction    ${transaction_id}    ${STRIPE_PSP_SESSION}
     Response Status Should Be    ${transaction_response}    200
     Should Be Equal As Strings    ${transaction_response.json()}[status]    FAILED
@@ -253,6 +256,7 @@ Ignore late Stripe failure after successful terminal webhook
     ...    complete
     Response Status Should Be    ${late_failure_response}    200
 
+    Wait Until Keyword Succeeds    15 s    200 ms    Transaction Should Have Status    ${transaction_id}    SUCCESS
     ${transaction_response}=    Get Payment Transaction    ${transaction_id}    ${STRIPE_PSP_SESSION}
     Response Status Should Be    ${transaction_response}    200
     Should Be Equal As Strings    ${transaction_response.json()}[status]    SUCCESS
