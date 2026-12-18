@@ -254,7 +254,9 @@ paths:
       description: >-
         Partially update tenant payment provider state. Provided config keys are
         merged into the existing PSP configuration, and the resulting full
-        configuration must remain valid.
+        configuration must remain valid. Once any payment transaction references
+        this provider, only deactivation is permitted; configuration, display
+        fields and reactivation cannot be changed.
       operationId: updatePaymentProvider
       tags:
         - PaymentProviders
@@ -300,6 +302,12 @@ paths:
           $ref: "#/components/responses/ForbiddenError"
         "404":
           $ref: "#/components/responses/NotFoundError"
+        "409":
+          description: The provider has been used by a payment transaction and cannot be changed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -672,6 +680,53 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /payment-transactions/{paymentTransactionId}/resolve:
+    post:
+      summary: Resolve an uncertain payment transaction
+      description: >-
+        Record an operator's verified resolution of a pending transaction requiring
+        reconciliation. SUCCESS confirms payment; FAILED confirms the attempt cannot
+        subsequently be paid. This operation does not contact the payment provider.
+      operationId: resolvePaymentTransaction
+      tags:
+        - PaymentTransactions
+      x-labs64:
+        auth:
+          tenant: true
+          scopes:
+            - payment-transaction:resolve
+      parameters:
+        - $ref: "#/components/parameters/PaymentTransactionIdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResolvePaymentTransactionRequest"
+      responses:
+        "200":
+          description: Resolved payment transaction
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentTransaction"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          description: Transaction is no longer awaiting reconciliation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   # Checkout Sessions
   /checkout-sessions/{sessionId}/confirmation:
     get:
@@ -805,7 +860,7 @@ paths:
               description: Raw PSP-specific JSON webhook payload preserved for signature verification.
       responses:
         "200":
-          description: Webhook processed successfully
+          description: Authenticated webhook accepted for asynchronous processing
         "400":
           description: Invalid webhook payload or signature verification failed
           content:
@@ -955,6 +1010,7 @@ components:
         - payment:write
         - payment:pay
         - payment-transaction:read
+        - payment-transaction:resolve
       x-enum-varnames:
         - PAYMENT_PROVIDER_READ
         - PAYMENT_PROVIDER_WRITE
@@ -962,6 +1018,7 @@ components:
         - PAYMENT_WRITE
         - PAYMENT_PAY
         - PAYMENT_TRANSACTION_READ
+        - PAYMENT_TRANSACTION_RESOLVE
 
     # ── Error ───────────────────────────────────────────────────────────
     ErrorCode:
@@ -1870,6 +1927,19 @@ components:
             storing or returning this field.
           additionalProperties: true
           readOnly: true
+        resolvedBy:
+          type: string
+          description: Identifier of the operator who resolved the transaction.
+          readOnly: true
+        resolvedAt:
+          type: string
+          format: date-time
+          description: Time of the manual resolution.
+          readOnly: true
+        resolutionReason:
+          type: string
+          description: Reason recorded for the manual resolution.
+          readOnly: true
         createdAt:
           type: string
           format: date-time
@@ -1885,15 +1955,33 @@ components:
           object: PaymentTransaction
           version: "1.0.0"
 
+    ResolvePaymentTransactionRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+        - reason
+      properties:
+        status:
+          type: string
+          enum: [SUCCESS, FAILED]
+          description: Verified outcome of the payment attempt.
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+          pattern: '.*\S.*'
+          description: Reason for the resolution; do not include credentials or payment data.
+
     PaymentTransactionStatus:
       type: string
       description: >-
         Current status of the payment transaction.
         PENDING: non-terminal; the payment is awaiting customer/provider action or
         the PSP did not return a definitive outcome.
-        SUCCESS: terminal; the PSP definitively confirmed successful payment.
-        FAILED: terminal; the PSP definitively confirmed a negative payment outcome
-        or that the attempt was cancelled or expired and can no longer be paid.
+        SUCCESS: terminal; the PSP or an authorized operator confirmed successful payment.
+        FAILED: terminal; the PSP or an authorized operator confirmed a negative
+        outcome or that the attempt was cancelled or expired and can no longer be paid.
         Browser cancellation alone leaves the attempt PENDING. A new retry after
         a definitive failure is a new payment transaction. A later verified PSP
         confirmation of successful payment corrects FAILED to SUCCESS.
@@ -1916,7 +2004,7 @@ components:
           description: >-
             Stable, machine-readable detail code. Canonical codes are
             AWAITING_CUSTOMER, PROCESSING, PROVIDER_UNAVAILABLE,
-            PROVIDER_AUTHENTICATION_FAILED, PROVIDER_RESPONSE_INVALID, COMPLETED,
+            PROVIDER_AUTHENTICATION_FAILED, PROVIDER_RESPONSE_INVALID, RECONCILIATION_REQUIRED, COMPLETED,
             PAYMENT_FAILED, DECLINED, CANCELLED, EXPIRED, and PROVIDER_REJECTED.
             Provider-specific raw statuses belong to pspData and must not be used
             by clients for gateway orchestration decisions.

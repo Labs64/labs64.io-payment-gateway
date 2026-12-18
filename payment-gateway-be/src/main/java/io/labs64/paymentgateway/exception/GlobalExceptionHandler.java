@@ -3,26 +3,28 @@ package io.labs64.paymentgateway.exception;
 import java.time.OffsetDateTime;
 
 import io.labs64.paymentgateway.correlation.CorrelationContextHolder;
+import io.labs64.paymentgateway.idempotency.IdempotencyResponseBodyAdvice;
+import io.labs64.paymentgateway.message.ProviderExecutionMessages;
+import io.labs64.paymentgateway.message.ValidationMessages;
+import io.labs64.paymentgateway.model.ErrorCode;
+import io.labs64.paymentgateway.model.ErrorResponse;
+import io.labs64.paymentgateway.psp.spi.ProviderException;
+import io.labs64.paymentgateway.psp.spi.ProviderExecutionException;
+import io.labs64.paymentgateway.psp.spi.ProviderValidationException;
+import io.labs64.paymentgateway.psp.spi.WebhookRejectedException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.ConstraintViolationException;
+import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
-
-import io.labs64.paymentgateway.model.ErrorCode;
-import io.labs64.paymentgateway.model.ErrorResponse;
-import io.labs64.paymentgateway.message.ProviderExecutionMessages;
-import io.labs64.paymentgateway.message.ValidationMessages;
-import io.labs64.paymentgateway.psp.spi.ProviderException;
-import io.labs64.paymentgateway.psp.spi.ProviderExecutionException;
-import io.labs64.paymentgateway.psp.spi.ProviderValidationException;
-import io.labs64.paymentgateway.psp.spi.WebhookRejectedException;
-import jakarta.validation.ConstraintViolationException;
-import lombok.RequiredArgsConstructor;
 
 /**
  * Global exception handler for the Payment Gateway API.
@@ -39,9 +41,9 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(PaymentInProgressException.class)
     public ResponseEntity<ErrorResponse> handlePaymentInProgressException(
-            final PaymentInProgressException ex, final jakarta.servlet.http.HttpServletRequest request) {
-        request.setAttribute(io.labs64.paymentgateway.idempotency.IdempotencyResponseBodyAdvice.RETRYABLE_CONFLICT_ATTRIBUTE, true);
-        
+            final PaymentInProgressException ex, final HttpServletRequest request) {
+        request.setAttribute(IdempotencyResponseBodyAdvice.RETRYABLE_CONFLICT_ATTRIBUTE, true);
+
         final ResponseEntity<ErrorResponse> response = buildResponse(ex.getStatus(), ex.getErrorCode(), ex.getMessage());
         return ResponseEntity.status(ex.getStatus()).header("Retry-After", "1")
                 .header("Cache-Control", "no-store").body(response.getBody());
@@ -86,6 +88,12 @@ public class GlobalExceptionHandler {
 
         log.warn("Request validation error: {} | ex={}", message, ex.toString());
         return buildResponse(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_ERROR, message);
+    }
+
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<ErrorResponse> handleUnreadableRequest(final HttpMessageNotReadableException ex) {
+        log.warn("Request body could not be read");
+        return buildResponse(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_ERROR, msg.failed());
     }
 
     @ExceptionHandler(ConstraintViolationException.class)
