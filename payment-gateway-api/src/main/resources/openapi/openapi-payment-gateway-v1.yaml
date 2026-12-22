@@ -472,6 +472,11 @@ paths:
         checkout preparation parameters return HTTP 409. While an adapter invocation
         for the same payment is in flight, HTTP 409 with Retry-After is returned
         without caching that response under the client idempotency key.
+        An optional Idempotency-Key supports response replay while its Redis record
+        is retained; provide a single non-blank value of at most 255 characters.
+        If a prior execution ended without a saved response, a repeat
+        may return IDEMPOTENCY_OUTCOME_UNKNOWN; reconcile before retrying. Expiry or
+        loss of the Redis record ends the replay and conflict detection guarantee.
       operationId: payPayment
       tags:
         - Payments
@@ -513,7 +518,11 @@ paths:
           description: >-
             Conflict — idempotency key reused, payment not payable, active attempt
             checkout parameters differ, or another execution is currently in flight.
-            Retry-After and Cache-Control apply to the temporary in-flight conflict.
+            IDEMPOTENCY_OUTCOME_UNKNOWN indicates an abandoned request whose
+            outcome must be reconciled. PAYMENT_OUTCOME_UNKNOWN indicates that
+            a provider may have acted but the result could not be finalized.
+            Retry-After and Cache-Control apply to
+            the temporary in-flight payment conflict.
           headers:
             Retry-After:
               description: Suggested retry delay in seconds for an in-flight payment execution.
@@ -545,6 +554,20 @@ paths:
                     message: "Idempotency-Key reused with different request body."
                     timestamp: "2026-02-10T12:34:56Z"
                     traceId: "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+                idempotencyOutcomeUnknown:
+                  summary: Previous request outcome is unknown
+                  value:
+                    code: IDEMPOTENCY_OUTCOME_UNKNOWN
+                    message: "The outcome of the previous request is unknown; reconcile it before retrying."
+                    timestamp: "2026-02-10T12:34:56Z"
+                    traceId: "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+                paymentOutcomeUnknown:
+                  summary: Payment provider outcome is unknown
+                  value:
+                    code: PAYMENT_OUTCOME_UNKNOWN
+                    message: "The payment outcome is unknown; reconcile it before retrying."
+                    timestamp: "2026-02-10T12:34:56Z"
+                    traceId: "f47ac10b-58cc-4372-a567-0e02b2c3d479"
                 paymentNotPayable:
                   summary: Payment not in payable state
                   value:
@@ -556,6 +579,12 @@ paths:
           $ref: "#/components/responses/InternalError"
         "502":
           $ref: "#/components/responses/PspError"
+        "503":
+          description: Idempotency storage is unavailable; inspect the payment outcome if execution already began.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /payments/{paymentId}/close:
     post:
@@ -1034,6 +1063,8 @@ components:
         - UNAUTHORIZED # Invalid or missing JWT.
         - FORBIDDEN # Insufficient scopes.
         - IDEMPOTENCY_CONFLICT # Idempotency-Key reused with different request body.
+        - IDEMPOTENCY_OUTCOME_UNKNOWN # A previous request may have executed but its response was lost.
+        - PAYMENT_OUTCOME_UNKNOWN # A payment provider may have acted, but the result could not be persisted.
         - PAYMENT_NOT_PAYABLE # Payment is in a state that does not allow /pay.
       example: "NOT_FOUND"
 
