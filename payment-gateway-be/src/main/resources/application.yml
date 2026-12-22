@@ -40,6 +40,8 @@ spring:
     redis:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
+      connect-timeout: ${REDIS_CONNECT_TIMEOUT:5s}
+      timeout: ${REDIS_COMMAND_TIMEOUT:5s}
 
 # Actuator Configuration
 management:

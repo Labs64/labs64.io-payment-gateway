@@ -20,4 +20,12 @@ public class IdempotencyMessages {
     public String stillProcessing() {
         return msg.get("idempotency.still_processing");
     }
+
+    public String outcomeUnknown() {
+        return msg.get("idempotency.outcome_unknown");
+    }
+
+    public String storeUnavailable() {
+        return msg.get("idempotency.store_unavailable");
+    }
 }

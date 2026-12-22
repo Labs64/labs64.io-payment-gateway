@@ -5,22 +5,31 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.function.Supplier;
 
 import io.labs64.paymentgateway.config.PaymentGatewayProperties;
 import io.labs64.paymentgateway.idempotency.IdempotencyContext;
+import io.labs64.paymentgateway.idempotency.IdempotencyMetrics;
+import io.labs64.paymentgateway.exception.IdempotencyStoreUnavailableException;
+import io.labs64.paymentgateway.message.IdempotencyMessages;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Repository;
 
 @Repository
 @RequiredArgsConstructor
+@Slf4j
 public class RedisIdempotencyRepository {
 
     private static final String KEY_PREFIX = "payment-gateway:idempotency:";
     private static final DefaultRedisScript<Long> RELEASE_SCRIPT = script(
             "redis/idempotency/release.lua", Long.class);
+    private static final DefaultRedisScript<Long> BEGIN_EXECUTION_SCRIPT = script(
+            "redis/idempotency/begin-execution.lua", Long.class);
     private static final DefaultRedisScript<List> START_OR_REPLAY_SCRIPT = script(
             "redis/idempotency/start-or-replay.lua", List.class);
     private static final DefaultRedisScript<String> COMPLETE_SCRIPT = script(
@@ -28,20 +37,28 @@ public class RedisIdempotencyRepository {
 
     private final StringRedisTemplate redisTemplate;
     private final PaymentGatewayProperties properties;
+    private final IdempotencyMetrics metrics;
+    private final IdempotencyMessages messages;
 
     public void release(final IdempotencyContext context) {
-        redisTemplate.execute(RELEASE_SCRIPT, List.of(redisKey(context)),
-                context.requestHash(), context.executionToken());
+        redis(() -> redisTemplate.execute(RELEASE_SCRIPT, List.of(redisKey(context)),
+                context.requestHash(), context.executionToken()));
+    }
+
+    public boolean beginExecution(final IdempotencyContext context) {
+        final Long result = redis(() -> redisTemplate.execute(BEGIN_EXECUTION_SCRIPT, List.of(redisKey(context)),
+                context.requestHash(), context.executionToken()));
+        return Long.valueOf(1).equals(result);
     }
 
     public StartResult startOrReplay(final IdempotencyContext context) {
-        final List<?> result = redisTemplate.execute(
+        final List<?> result = redis(() -> redisTemplate.execute(
                 START_OR_REPLAY_SCRIPT,
                 List.of(redisKey(context)),
                 context.requestHash(),
                 context.executionToken(),
                 Long.toString(properties.getIdempotency().getRedisTtl().toMillis()),
-                Long.toString(properties.getIdempotency().getProcessingTimeout().toMillis()));
+                Long.toString(properties.getIdempotency().getProcessingTimeout().toMillis())));
 
         if (result == null || result.isEmpty()) {
             throw new IllegalStateException("Redis returned no idempotency result.");
@@ -66,7 +83,7 @@ public class RedisIdempotencyRepository {
             final int responseStatus,
             final String responseHeaders,
             final String responseBody) {
-        final String result = redisTemplate.execute(
+        final String result = redis(() -> redisTemplate.execute(
                 COMPLETE_SCRIPT,
                 List.of(redisKey(context)),
                 context.requestHash(),
@@ -74,7 +91,7 @@ public class RedisIdempotencyRepository {
                 Integer.toString(responseStatus),
                 responseHeaders,
                 responseBody,
-                Long.toString(properties.getIdempotency().getRedisTtl().toMillis()));
+                Long.toString(properties.getIdempotency().getRedisTtl().toMillis())));
 
         try {
             return CompletionStatus.valueOf(result);
@@ -88,6 +105,17 @@ public class RedisIdempotencyRepository {
             return StartStatus.valueOf(String.valueOf(value));
         } catch (IllegalArgumentException exception) {
             throw new IllegalStateException("Unexpected Redis idempotency result: " + value, exception);
+        }
+    }
+
+    private <T> T redis(final Supplier<T> operation) {
+        try {
+            return operation.get();
+        } catch (DataAccessException exception) {
+            metrics.storeFailure();
+            final Throwable cause = exception.getMostSpecificCause();
+            log.warn("Redis idempotency operation failed | causeType={}", cause.getClass().getName());
+            throw new IdempotencyStoreUnavailableException(messages.storeUnavailable(), exception);
         }
     }
 
@@ -120,6 +148,7 @@ public class RedisIdempotencyRepository {
         STARTED,
         COMPLETED,
         PROCESSING,
+        OUTCOME_UNKNOWN,
         CONFLICT
     }
 

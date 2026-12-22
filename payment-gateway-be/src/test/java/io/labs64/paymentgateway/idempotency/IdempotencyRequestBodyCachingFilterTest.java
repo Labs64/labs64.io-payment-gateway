@@ -36,6 +36,7 @@ class IdempotencyRequestBodyCachingFilterTest {
         filter.doFilter(request, new MockHttpServletResponse(), chain);
 
         assertThat(chain.request).isInstanceOf(CachedBodyHttpServletRequest.class);
+        ((CachedBodyHttpServletRequest) chain.request).cacheBody();
         assertThat(((CachedBodyHttpServletRequest) chain.request).getCachedBody())
                 .isEqualTo("{\"amount\":100}".getBytes(StandardCharsets.UTF_8));
     }

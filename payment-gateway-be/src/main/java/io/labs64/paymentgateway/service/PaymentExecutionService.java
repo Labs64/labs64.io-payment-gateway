@@ -18,6 +18,8 @@ import io.labs64.paymentgateway.entity.PaymentTransactionEntity;
 import io.labs64.paymentgateway.exception.ConflictException;
 import io.labs64.paymentgateway.exception.NotFoundException;
 import io.labs64.paymentgateway.exception.PaymentInProgressException;
+import io.labs64.paymentgateway.exception.PaymentOutcomeUnknownException;
+import io.labs64.paymentgateway.exception.PreExecutionValidationException;
 import io.labs64.paymentgateway.exception.PaymentNotPayableException;
 import io.labs64.paymentgateway.mapper.PaymentContextMapper;
 import io.labs64.paymentgateway.message.PaymentMessages;
@@ -37,6 +39,7 @@ import io.labs64.paymentgateway.psp.spi.PaymentResult;
 import io.labs64.paymentgateway.psp.spi.ProviderCheckout;
 import io.labs64.paymentgateway.psp.spi.ProviderCheckoutSupport;
 import io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure;
+import io.labs64.paymentgateway.psp.spi.ProviderValidationException;
 import io.labs64.paymentgateway.repository.PaymentNextActionRepository;
 import io.labs64.paymentgateway.repository.PaymentProviderRepository;
 import io.labs64.paymentgateway.repository.PaymentRepository;
@@ -108,7 +111,13 @@ public class PaymentExecutionService {
         payment.setPaymentProvider(config);
         requirePayableProvider(payment);
         final PaymentProvider provider = providerRegistry.getProvider(config.getProvider());
-        final CheckoutSessionDraft draft = prepareCheckoutSessionDraft(payment, config, provider, request).orElse(null);
+        final CheckoutSessionDraft draft;
+        try {
+            draft = prepareCheckoutSessionDraft(payment, config, provider, request).orElse(null);
+        } catch (ProviderValidationException exception) {
+            // The transaction and provider-call marker have not been created yet.
+            throw new PreExecutionValidationException(exception);
+        }
 
         final Optional<PaymentTransactionEntity> active = PaymentType.ONE_TIME.equals(payment.getType())
                 ? paymentTransactionRepository.findFirstByTenantIdAndPaymentIdAndStatusOrderByCreatedAtDesc(
@@ -179,7 +188,7 @@ public class PaymentExecutionService {
                 current.getPayment().getPaymentProvider().getProvider();
                 return new PayPaymentResponse(current.getPayment(), current, null);
             }
-            throw new PaymentInProgressException(msg.inProgress());
+            throw new PaymentOutcomeUnknownException(msg.outcomeUnknown());
         }
 
         final PaymentTransactionEntity transaction = findTransaction(attempt);
@@ -273,7 +282,7 @@ public class PaymentExecutionService {
 
     private void requireExecutionOwner(final PaymentEntity payment, final UUID token) {
         if (!token.equals(payment.getLeaseToken())) {
-            throw new PaymentInProgressException(msg.inProgress());
+            throw new PaymentOutcomeUnknownException(msg.outcomeUnknown());
         }
     }
 

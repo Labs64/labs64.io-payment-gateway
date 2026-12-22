@@ -8,9 +8,12 @@ import java.util.Optional;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import io.labs64.paymentgateway.exception.ConflictException;
 import io.labs64.paymentgateway.exception.IdempotencyConflictException;
+import io.labs64.paymentgateway.exception.IdempotencyOutcomeUnknownException;
 import io.labs64.paymentgateway.idempotency.IdempotencyContext;
+import io.labs64.paymentgateway.idempotency.IdempotencyMetrics;
 import io.labs64.paymentgateway.idempotency.IdempotencyResponse;
 import io.labs64.paymentgateway.message.IdempotencyMessages;
 import io.labs64.paymentgateway.repository.RedisIdempotencyRepository;
@@ -31,10 +34,18 @@ public class IdempotencyServiceImpl implements IdempotencyService {
     private final RedisIdempotencyRepository repository;
     private final ObjectMapper objectMapper;
     private final IdempotencyMessages msg;
+    private final IdempotencyMetrics metrics;
 
     @Override
     public void release(final IdempotencyContext context) {
         repository.release(context);
+    }
+
+    @Override
+    public void beginExecution(final IdempotencyContext context) {
+        if (!repository.beginExecution(context)) {
+            throw new ConflictException(msg.stillProcessing());
+        }
     }
 
     @Override
@@ -46,6 +57,10 @@ public class IdempotencyServiceImpl implements IdempotencyService {
             case COMPLETED -> Optional.of(toResponse(result));
             case CONFLICT -> throw new IdempotencyConflictException(msg.requestHashConflict());
             case PROCESSING -> throw new ConflictException(msg.stillProcessing());
+            case OUTCOME_UNKNOWN -> {
+                metrics.outcomeUnknown();
+                throw new IdempotencyOutcomeUnknownException(msg.outcomeUnknown());
+            }
         };
     }
 
@@ -59,7 +74,11 @@ public class IdempotencyServiceImpl implements IdempotencyService {
 
         switch (result) {
             case CONFLICT -> throw new IdempotencyConflictException(msg.requestHashConflict());
-            case MISSING -> throw new ConflictException(msg.recordNotInitialized());
+            case MISSING -> {
+                metrics.recordLost();
+                log.warn("Idempotency record was lost before completion | operation={}, tenantId={}",
+                        context.operation().key(), context.tenantId());
+            }
             case STALE_OWNER -> throw new ConflictException(msg.stillProcessing());
             case COMPLETED -> log.debug(
                     "Stored idempotency response in Redis | operation={}, tenantId={}, status={}",
@@ -73,7 +92,8 @@ public class IdempotencyServiceImpl implements IdempotencyService {
             final Map<String, List<String>> storedHeaders = objectMapper.readValue(
                     result.responseHeaders(), HEADERS_TYPE);
             storedHeaders.forEach(headers::put);
-            final Object body = objectMapper.readValue(result.responseBody(), Object.class);
+            final Object body = objectMapper.readerFor(Object.class)
+                    .with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS).readValue(result.responseBody());
             return new IdempotencyResponse(Integer.parseInt(result.responseStatus()), headers, body);
         } catch (JsonProcessingException | NumberFormatException exception) {
             throw new IllegalStateException("Cannot deserialize the idempotency response from Redis.", exception);

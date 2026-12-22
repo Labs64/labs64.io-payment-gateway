@@ -2,12 +2,16 @@ package io.labs64.paymentgateway.service;
 
 import java.util.Map;
 import java.util.Optional;
+import java.math.BigDecimal;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.labs64.paymentgateway.exception.ConflictException;
 import io.labs64.paymentgateway.exception.IdempotencyConflictException;
+import io.labs64.paymentgateway.exception.IdempotencyOutcomeUnknownException;
 import io.labs64.paymentgateway.idempotency.IdempotencyContext;
 import io.labs64.paymentgateway.idempotency.IdempotencyOperation;
+import io.labs64.paymentgateway.idempotency.IdempotencyMetrics;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.labs64.paymentgateway.idempotency.IdempotencyResponse;
 import io.labs64.paymentgateway.message.IdempotencyMessages;
 import io.labs64.paymentgateway.repository.RedisIdempotencyRepository;
@@ -41,10 +45,13 @@ class IdempotencyServiceImplTest {
     private IdempotencyMessages msg;
 
     private IdempotencyServiceImpl service;
+    private SimpleMeterRegistry meterRegistry;
 
     @BeforeEach
     void setUp() {
-        service = new IdempotencyServiceImpl(repository, new ObjectMapper(), msg);
+        meterRegistry = new SimpleMeterRegistry();
+        service = new IdempotencyServiceImpl(repository, new ObjectMapper(), msg,
+                new IdempotencyMetrics(meterRegistry));
     }
 
     @Test
@@ -89,6 +96,15 @@ class IdempotencyServiceImplTest {
     }
 
     @Test
+    void startOrReplayRejectsAnUnknownPreviousOutcome() {
+        when(repository.startOrReplay(any())).thenReturn(result(StartStatus.OUTCOME_UNKNOWN));
+
+        assertThatThrownBy(() -> service.startOrReplay(context()))
+                .isInstanceOf(IdempotencyOutcomeUnknownException.class);
+        assertThat(meterRegistry.get("payment_gateway.idempotency.outcome_unknown").counter().count()).isEqualTo(1.0);
+    }
+
+    @Test
     void completeStoresResponse() {
         when(repository.complete(any(), anyInt(), anyString(), anyString()))
                 .thenReturn(CompletionStatus.COMPLETED);
@@ -119,13 +135,20 @@ class IdempotencyServiceImplTest {
     }
 
     @Test
-    void completeThrowsWhenRecordWasNotInitialized() {
+    void replayKeepsDecimalPrecision() {
+        final BigDecimal amount = new BigDecimal("123456789.12345678901234567890123456789");
+        when(repository.startOrReplay(any())).thenReturn(new StartResult(StartStatus.COMPLETED,
+                "200", "{}", "{\"amount\":123456789.12345678901234567890123456789}"));
+        final Object replayedAmount = ((Map<?, ?>) service.startOrReplay(context()).orElseThrow().body()).get("amount");
+        assertThat(replayedAmount).isEqualTo(amount);
+    }
+
+    @Test
+    void completeDoesNotHideTheResponseWhenRedisLostTheRecord() {
         when(repository.complete(any(), anyInt(), anyString(), anyString()))
                 .thenReturn(CompletionStatus.MISSING);
-        when(msg.recordNotInitialized()).thenReturn("not initialized");
-
-        assertThatThrownBy(() -> service.complete(context(), response()))
-                .isInstanceOf(ConflictException.class);
+        service.complete(context(), response());
+        assertThat(meterRegistry.get("payment_gateway.idempotency.record_lost").counter().count()).isEqualTo(1.0);
     }
 
     @Test

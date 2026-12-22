@@ -3,6 +3,7 @@ package io.labs64.paymentgateway.idempotency;
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.InputStreamReader;
+import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 
@@ -10,10 +11,15 @@ import jakarta.servlet.ReadListener;
 import jakarta.servlet.ServletInputStream;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletRequestWrapper;
+import org.springframework.util.StreamUtils;
 
 public class CachedBodyHttpServletRequest extends HttpServletRequestWrapper {
 
-    private final byte[] cachedBody;
+    private byte[] cachedBody;
+
+    public CachedBodyHttpServletRequest(final HttpServletRequest request) {
+        super(request);
+    }
 
     public CachedBodyHttpServletRequest(final HttpServletRequest request, final byte[] cachedBody) {
         super(request);
@@ -21,16 +27,25 @@ public class CachedBodyHttpServletRequest extends HttpServletRequestWrapper {
     }
 
     public byte[] getCachedBody() {
+        if (cachedBody == null) {
+            throw new IllegalStateException("Request body has not been cached.");
+        }
         return cachedBody.clone();
     }
 
-    @Override
-    public ServletInputStream getInputStream() {
-        return new CachedBodyServletInputStream(cachedBody);
+    public void cacheBody() throws IOException {
+        if (cachedBody == null) {
+            cachedBody = StreamUtils.copyToByteArray(super.getInputStream());
+        }
     }
 
     @Override
-    public BufferedReader getReader() {
+    public ServletInputStream getInputStream() throws IOException {
+        return cachedBody == null ? super.getInputStream() : new CachedBodyServletInputStream(cachedBody);
+    }
+
+    @Override
+    public BufferedReader getReader() throws IOException {
         return new BufferedReader(new InputStreamReader(getInputStream(), charset()));
     }
 

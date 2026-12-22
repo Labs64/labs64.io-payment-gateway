@@ -8,6 +8,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.labs64.paymentgateway.service.IdempotencyService;
+import io.labs64.paymentgateway.exception.ValidationException;
+import io.labs64.paymentgateway.exception.UnsupportedIdempotencyContentTypeException;
+import jakarta.servlet.http.HttpServletRequestWrapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
@@ -17,8 +20,10 @@ import io.labs64.authcontext.core.AuthContext;
 import io.labs64.authcontext.core.AuthContextHolder;
 import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.HandlerMapping;
+import org.springframework.web.bind.annotation.RestController;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -72,7 +77,7 @@ class IdempotencyInterceptorTest {
         when(service.startOrReplay(any())).thenReturn(Optional.empty());
 
         final boolean result = interceptor.preHandle(
-                request,
+                new CachedBodyHttpServletRequest(request, new byte[0]),
                 new MockHttpServletResponse(),
                 new HandlerMethod(new Handler(), "idempotent"));
 
@@ -93,6 +98,10 @@ class IdempotencyInterceptorTest {
         final MockHttpServletResponse response = new MockHttpServletResponse();
         final HttpHeaders headers = new HttpHeaders();
         headers.add("Location", "/payments/123");
+        headers.add("X-Correlation-ID", "old-correlation");
+        headers.add("Access-Control-Allow-Origin", "https://old.example");
+        response.addHeader("X-Correlation-ID", "current-correlation");
+        response.addHeader("Access-Control-Allow-Origin", "https://current.example");
         when(service.startOrReplay(any())).thenReturn(Optional.of(new IdempotencyResponse(
                 201,
                 headers,
@@ -101,15 +110,124 @@ class IdempotencyInterceptorTest {
                         "createdAt", OffsetDateTime.parse("2026-06-16T12:32:49Z")))));
 
         final boolean result = interceptor.preHandle(
-                request,
+                new CachedBodyHttpServletRequest(request, new byte[0]),
                 response,
                 new HandlerMethod(new Handler(), "idempotent"));
 
         assertThat(result).isFalse();
         assertThat(response.getStatus()).isEqualTo(201);
         assertThat(response.getHeader("Location")).isEqualTo("/payments/123");
+        assertThat(response.getHeaders("X-Correlation-ID")).containsExactly("current-correlation");
+        assertThat(response.getHeaders("Access-Control-Allow-Origin")).containsExactly("https://current.example");
         assertThat(response.getContentAsString()).contains("payment-1");
         assertThat(response.getContentAsString()).contains("2026-06-16T12:32:49Z");
+    }
+
+    @Test
+    void rejectsBlankOrMultipleKeys() throws Exception {
+        authenticate();
+        final MockHttpServletRequest blank = request();
+        blank.addHeader(IdempotencyInterceptor.IDEMPOTENCY_KEY_HEADER, "  ");
+        final MockHttpServletRequest repeated = request();
+        repeated.addHeader(IdempotencyInterceptor.IDEMPOTENCY_KEY_HEADER, "one");
+        repeated.addHeader(IdempotencyInterceptor.IDEMPOTENCY_KEY_HEADER, "two");
+        final HandlerMethod handler = new HandlerMethod(new Handler(), "idempotent");
+        assertThatThrownBy(() -> interceptor.preHandle(blank, new MockHttpServletResponse(), handler))
+                .isInstanceOf(ValidationException.class);
+        assertThatThrownBy(() -> interceptor.preHandle(repeated, new MockHttpServletResponse(), handler))
+                .isInstanceOf(ValidationException.class);
+        verify(service, never()).startOrReplay(any());
+    }
+
+    @Test
+    void requiresCachedBodyAndAcceptsNestedServletWrappers() throws Exception {
+        authenticate();
+        final MockHttpServletRequest request = request();
+        request.addHeader(IdempotencyInterceptor.IDEMPOTENCY_KEY_HEADER, "key");
+        final HandlerMethod handler = new HandlerMethod(new Handler(), "idempotent");
+        assertThatThrownBy(() -> interceptor.preHandle(request, new MockHttpServletResponse(), handler))
+                .isInstanceOf(IllegalStateException.class);
+        when(service.startOrReplay(any())).thenReturn(Optional.empty());
+        assertThat(interceptor.preHandle(new HttpServletRequestWrapper(
+                        new CachedBodyHttpServletRequest(request, "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8))),
+                new MockHttpServletResponse(), handler)).isTrue();
+    }
+
+    @Test
+    void refusesFinalIdempotentMethodBeforeStartingAnOperation() throws Exception {
+        authenticate();
+        final MockHttpServletRequest request = request();
+        request.addHeader(IdempotencyInterceptor.IDEMPOTENCY_KEY_HEADER, "key");
+        assertThatThrownBy(() -> interceptor.preHandle(request, new MockHttpServletResponse(),
+                new HandlerMethod(new Handler(), "finalIdempotent")))
+                .isInstanceOf(IllegalStateException.class);
+        verify(service, never()).startOrReplay(any());
+    }
+
+    @Test
+    void refusesStreamingAndDirectResponsesBeforeStartingAnOperation() throws Exception {
+        authenticate();
+        final MockHttpServletRequest request = request();
+        request.addHeader(IdempotencyInterceptor.IDEMPOTENCY_KEY_HEADER, "key");
+        final Handler handler = new Handler();
+        assertThatThrownBy(() -> interceptor.preHandle(request, new MockHttpServletResponse(),
+                new HandlerMethod(handler, "stream"))).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> interceptor.preHandle(request, new MockHttpServletResponse(),
+                new HandlerMethod(handler, "direct", jakarta.servlet.http.HttpServletResponse.class)))
+                .isInstanceOf(IllegalStateException.class);
+        verify(service, never()).startOrReplay(any());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "application/x-www-form-urlencoded", "multipart/form-data; boundary=example", "multipart/mixed; boundary=example"})
+    void refusesFormAndMultipartBodiesBeforeStartingAnOperation(final String contentType) throws Exception {
+        authenticate();
+        final MockHttpServletRequest request = request();
+        request.addHeader(IdempotencyInterceptor.IDEMPOTENCY_KEY_HEADER, "key");
+        request.setContentType(contentType);
+        assertThatThrownBy(() -> interceptor.preHandle(request, new MockHttpServletResponse(),
+                new HandlerMethod(new Handler(), "idempotent")))
+                .isInstanceOf(UnsupportedIdempotencyContentTypeException.class);
+        verify(service, never()).startOrReplay(any());
+    }
+
+    @Test
+    void refusesInheritedMethodDeclaredOutsideControllerBeforeStartingAnOperation() throws Exception {
+        authenticate();
+        final MockHttpServletRequest request = request();
+        request.addHeader(IdempotencyInterceptor.IDEMPOTENCY_KEY_HEADER, "key");
+        assertThatThrownBy(() -> interceptor.preHandle(request, new MockHttpServletResponse(),
+                new HandlerMethod(new InheritedHandler(), "inherited")))
+                .isInstanceOf(IllegalStateException.class);
+        verify(service, never()).startOrReplay(any());
+    }
+
+    @Test
+    void refusesDefaultInterfaceMethodBeforeStartingAnOperation() throws Exception {
+        authenticate();
+        final MockHttpServletRequest request = request();
+        request.addHeader(IdempotencyInterceptor.IDEMPOTENCY_KEY_HEADER, "key");
+        assertThatThrownBy(() -> interceptor.preHandle(request, new MockHttpServletResponse(),
+                new HandlerMethod(new DefaultMethodHandler(), "defaultOperation")))
+                .isInstanceOf(IllegalStateException.class);
+        verify(service, never()).startOrReplay(any());
+    }
+
+    @Test
+    void afterCompletionReleasesExplicitlyRetryableConflict() {
+        final MockHttpServletRequest request = request();
+        final IdempotencyContext context = new IdempotencyContext("tenant-a", "key", "hash", "owner",
+                new IdempotencyOperation("POST", "/example"));
+        request.setAttribute(IdempotencyInterceptor.REQUEST_CONTEXT_ATTRIBUTE, context);
+        request.setAttribute(IdempotencyExecutionAspect.EXECUTING_ATTRIBUTE, true);
+        request.setAttribute(IdempotencyResponseBodyAdvice.RELEASE_IDEMPOTENCY_RECORD_ATTRIBUTE, true);
+
+        interceptor.afterCompletion(request, new MockHttpServletResponse(), new Handler(), null);
+
+        verify(service).release(context);
+        verify(service, never()).complete(any(), any());
+        assertThat(request.getAttribute(IdempotencyInterceptor.REQUEST_CONTEXT_ATTRIBUTE)).isNull();
     }
 
     private static MockHttpServletRequest request() {
@@ -127,6 +245,7 @@ class IdempotencyInterceptorTest {
                 .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
     }
 
+    @RestController
     @SuppressWarnings("unused")
     private static class Handler {
         @IdempotentOperation
@@ -135,5 +254,34 @@ class IdempotencyInterceptorTest {
 
         public void nonIdempotent() {
         }
+
+        @IdempotentOperation
+        public final void finalIdempotent() {
+        }
+
+        @IdempotentOperation
+        public org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody stream() {
+            return output -> { };
+        }
+
+        @IdempotentOperation
+        public void direct(final jakarta.servlet.http.HttpServletResponse response) {
+        }
     }
+
+    private static class BaseHandler {
+        @IdempotentOperation
+        public void inherited() { }
+    }
+
+    @RestController
+    private static class InheritedHandler extends BaseHandler { }
+
+    private interface DefaultOperation {
+        @IdempotentOperation
+        default void defaultOperation() { }
+    }
+
+    @RestController
+    private static class DefaultMethodHandler implements DefaultOperation { }
 }

@@ -34,6 +34,11 @@ public class PaymentGatewayProperties {
 
     @PostConstruct
     void logConfiguration() {
+        if (idempotency.getRedisTtl() == null || idempotency.getProcessingTimeout() == null
+                || idempotency.getRedisTtl().toMillis() <= 0 || idempotency.getProcessingTimeout().toMillis() <= 0
+                || idempotency.getRedisTtl().compareTo(idempotency.getProcessingTimeout()) < 0) {
+            throw new IllegalArgumentException("Idempotency TTL and processing timeout must be positive, and TTL must not be shorter than the timeout.");
+        }
         long enabledCount = paymentDefinitions.stream().filter(PaymentDefinition::isEnabled).count();
         log.info("Payment gateway config — paymentDefinitions: {} ({} enabled), retry.maxRetries: {}, "
                 + "idempotency.redisTtl: {}, idempotency.processingTimeout: {}",

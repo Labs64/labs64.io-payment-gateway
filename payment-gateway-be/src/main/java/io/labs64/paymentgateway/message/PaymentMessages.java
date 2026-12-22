@@ -14,6 +14,10 @@ public class PaymentMessages {
         return msg.get("payment.in_progress");
     }
 
+    public String outcomeUnknown() {
+        return msg.get("payment.outcome_unknown");
+    }
+
     public String activeAttemptConflict() {
         return msg.get("payment.active_attempt_conflict");
     }
