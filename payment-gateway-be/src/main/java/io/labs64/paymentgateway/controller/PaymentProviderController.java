@@ -1,6 +1,5 @@
 package io.labs64.paymentgateway.controller;
 
-import java.util.Set;
 import java.util.UUID;
 
 import io.labs64.paymentgateway.entity.PaymentProviderEntity;
@@ -66,10 +65,9 @@ public class PaymentProviderController implements PaymentProvidersApi {
     @Override
     public ResponseEntity<PaymentProvider> createPaymentProvider(final PaymentProviderCreateRequest request) {
         final String tenantId = AuthContextHolder.require().tenantId();
-        final Set<String> configKeys = request.getConfig() != null ? request.getConfig().keySet() : null;
 
-        log.info("Payment provider create requested | tenantId={}, provider={}, active={}, configKeys={}",
-                tenantId, request.getProvider(), request.getActive(), configKeys);
+        log.info("Payment provider create requested | tenantId={}, provider={}, active={}",
+                tenantId, request.getProvider(), request.getActive());
 
         final PaymentProviderEntity entity = service.create(tenantId, mapper.toEntity(request));
         final PaymentProvider response = mapper.toDtoWithConfig(entity);
@@ -82,10 +80,9 @@ public class PaymentProviderController implements PaymentProvidersApi {
             final UUID paymentProviderId,
             final PaymentProviderUpdateRequest request) {
         final String tenantId = AuthContextHolder.require().tenantId();
-        final Set<String> configKeys = request.getConfig() != null ? request.getConfig().keySet() : null;
 
-        log.info("Payment provider update requested | tenantId={}, paymentProviderId={}, active={}, configKeys={}",
-                tenantId, paymentProviderId, request.getActive(), configKeys);
+        log.info("Payment provider update requested | tenantId={}, paymentProviderId={}, active={}",
+                tenantId, paymentProviderId, request.getActive());
 
         final PaymentProviderEntity entity = service.update(tenantId, paymentProviderId, (pm) -> mapper.updateEntity(request, pm));
         final PaymentProvider response = mapper.toDtoWithConfig(entity);

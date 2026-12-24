@@ -42,9 +42,11 @@ import io.labs64.paymentgateway.psp.spi.ProviderConfigSupport;
 import io.labs64.paymentgateway.psp.spi.ProviderExecutionException;
 import io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure;
 import io.labs64.paymentgateway.psp.spi.ProviderValidationException;
+import io.labs64.paymentgateway.psp.spi.ProviderValidationReason;
 import io.labs64.paymentgateway.psp.spi.ProviderWebhookSupport;
 import io.labs64.paymentgateway.psp.spi.StatusDetails;
 import io.labs64.paymentgateway.psp.spi.WebhookRejectedException;
+import io.labs64.paymentgateway.psp.spi.WebhookRejectionReason;
 import io.labs64.paymentgateway.psp.spi.WebhookRequest;
 
 import static io.labs64.paymentgateway.psp.spi.PaymentStatusDetailCodes.AWAITING_CUSTOMER;
@@ -106,12 +108,12 @@ public class StripePaymentProvider implements PaymentProvider, ProviderConfigSup
     public void validateConfig(final Map<String, String> config) {
         final String secretKey = config.get(SECRET_KEY);
         if (secretKey == null || (!secretKey.startsWith("sk_") && !secretKey.startsWith("rk_"))) {
-            throw new ProviderValidationException("Stripe secretKey must be a Stripe secret or restricted API key.");
+            throw new ProviderValidationException(ProviderValidationReason.CONFIG_INVALID, "Stripe secretKey must be a Stripe secret or restricted API key.");
         }
 
         final String webhookSecret = config.get(WEBHOOK_SECRET);
         if (webhookSecret == null || !webhookSecret.startsWith("whsec_")) {
-            throw new ProviderValidationException("Stripe webhookSecret must be a Stripe webhook signing secret.");
+            throw new ProviderValidationException(ProviderValidationReason.CONFIG_INVALID, "Stripe webhookSecret must be a Stripe webhook signing secret.");
         }
     }
 
@@ -132,7 +134,7 @@ public class StripePaymentProvider implements PaymentProvider, ProviderConfigSup
     @Override
     public PaymentResult execute(final PaymentContext context) {
         if (context.checkout() == null) {
-            throw new ProviderValidationException("Stripe checkout session is required.");
+            throw new ProviderValidationException(ProviderValidationReason.CHECKOUT_INVALID, "Stripe checkout session is required.");
         }
 
         final SessionCreateParams params = checkoutSessionParams(context);
@@ -208,26 +210,28 @@ public class StripePaymentProvider implements PaymentProvider, ProviderConfigSup
         } catch (WebhookRejectedException ex) {
             throw ex;
         } catch (RuntimeException ex) {
-            throw new WebhookRejectedException("Stripe webhook payload is invalid.", ex);
+            throw new WebhookRejectedException(WebhookRejectionReason.PAYLOAD_INVALID, "Stripe webhook payload is invalid.", ex);
         }
     }
 
     @Override
     public PaymentWebhookResult handleWebhook(final PaymentWebhookContext context) {
         final String signature = firstHeader(context.request(), STRIPE_SIGNATURE)
-                .orElseThrow(() -> new WebhookRejectedException("Stripe webhook signature is missing."));
+                .orElseThrow(() -> new WebhookRejectedException(WebhookRejectionReason.SIGNATURE_MISSING, "Stripe webhook signature is missing."));
         final String webhookSecret = requiredConfig(context.provider().config(), WEBHOOK_SECRET);
         final Event event;
         try {
             event = Webhook.constructEvent(context.request().body(), signature, webhookSecret);
-        } catch (SignatureVerificationException | JsonParseException ex) {
-            throw new WebhookRejectedException("Stripe webhook verification failed.", ex);
+        } catch (SignatureVerificationException ex) {
+            throw new WebhookRejectedException(WebhookRejectionReason.SIGNATURE_INVALID, "Stripe webhook verification failed.", ex);
+        } catch (JsonParseException ex) {
+            throw new WebhookRejectedException(WebhookRejectionReason.PAYLOAD_INVALID, "Stripe webhook verification failed.", ex);
         }
 
         final JsonObject payload = payloadObject(context.request().body());
         final UUID verifiedTransactionId = transactionId(payload);
         if (!context.transaction().id().equals(verifiedTransactionId)) {
-            throw new WebhookRejectedException("Stripe webhook transaction does not match restored transaction.");
+            throw new WebhookRejectedException(WebhookRejectionReason.TRANSACTION_MISMATCH, "Stripe webhook transaction does not match restored transaction.");
         }
 
         final String eventType = event.getType();
@@ -300,14 +304,14 @@ public class StripePaymentProvider implements PaymentProvider, ProviderConfigSup
 
     private static void ensureSessionMatchesTransaction(final Session session, final UUID transactionId) {
         if (session == null) {
-            throw new ProviderValidationException("Stripe Checkout session was not found.");
+            throw new ProviderValidationException(ProviderValidationReason.CHECKOUT_INVALID, "Stripe Checkout session was not found.");
         }
         final String expected = transactionId.toString();
         final String metadataId = session.getMetadata() != null
                 ? session.getMetadata().get(PAYMENT_TRANSACTION_ID)
                 : null;
         if (!expected.equals(metadataId) && !expected.equals(session.getClientReferenceId())) {
-            throw new ProviderValidationException("Stripe Checkout session does not match payment transaction.");
+            throw new ProviderValidationException(ProviderValidationReason.CHECKOUT_MISMATCH, "Stripe Checkout session does not match payment transaction.");
         }
     }
 
@@ -338,7 +342,7 @@ public class StripePaymentProvider implements PaymentProvider, ProviderConfigSup
             case "checkout.session.async_payment_failed", "checkout.session.expired" ->
                     PaymentTransactionStatus.FAILED;
             case "checkout.session.completed" -> paymentStatus(paymentStatus);
-            default -> throw new WebhookRejectedException("Unsupported Stripe webhook event: " + eventType);
+            default -> throw new WebhookRejectedException(WebhookRejectionReason.EVENT_UNSUPPORTED, "Unsupported Stripe webhook event: " + eventType);
         };
     }
 
@@ -374,28 +378,28 @@ public class StripePaymentProvider implements PaymentProvider, ProviderConfigSup
 
     private static JsonObject payloadObject(final String body) {
         if (isBlank(body)) {
-            throw new WebhookRejectedException("Stripe webhook payload is empty.");
+            throw new WebhookRejectedException(WebhookRejectionReason.PAYLOAD_INVALID, "Stripe webhook payload is empty.");
         }
         try {
             final JsonElement payload = JsonParser.parseString(body);
             if (!payload.isJsonObject()) {
-                throw new WebhookRejectedException("Stripe webhook payload is invalid.");
+                throw new WebhookRejectedException(WebhookRejectionReason.PAYLOAD_INVALID, "Stripe webhook payload is invalid.");
             }
             return payload.getAsJsonObject();
         } catch (JsonParseException | IllegalStateException ex) {
-            throw new WebhookRejectedException("Stripe webhook payload is invalid.", ex);
+            throw new WebhookRejectedException(WebhookRejectionReason.PAYLOAD_INVALID, "Stripe webhook payload is invalid.", ex);
         }
     }
 
     private static UUID transactionId(final JsonObject payload) {
         final String value = string(metadata(stripeObject(payload)), PAYMENT_TRANSACTION_ID);
         if (isBlank(value)) {
-            throw new WebhookRejectedException("Stripe webhook does not contain paymentTransactionId.");
+            throw new WebhookRejectedException(WebhookRejectionReason.PAYLOAD_INVALID, "Stripe webhook does not contain paymentTransactionId.");
         }
         try {
             return UUID.fromString(value);
         } catch (IllegalArgumentException ex) {
-            throw new WebhookRejectedException("Stripe webhook contains an invalid paymentTransactionId.", ex);
+            throw new WebhookRejectedException(WebhookRejectionReason.PAYLOAD_INVALID, "Stripe webhook contains an invalid paymentTransactionId.", ex);
         }
     }
 
@@ -409,7 +413,7 @@ public class StripePaymentProvider implements PaymentProvider, ProviderConfigSup
 
     private static JsonObject object(final JsonObject source, final String name) {
         if (source == null || !source.has(name) || !source.get(name).isJsonObject()) {
-            throw new WebhookRejectedException("Stripe webhook payload is missing " + name + ".");
+            throw new WebhookRejectedException(WebhookRejectionReason.PAYLOAD_INVALID, "Stripe webhook payload is missing " + name + ".");
         }
         return source.getAsJsonObject(name);
     }
@@ -440,7 +444,7 @@ public class StripePaymentProvider implements PaymentProvider, ProviderConfigSup
                 ? context.checkoutSession().payload().get(key)
                 : null;
         if (!(value instanceof String url) || isBlank(url)) {
-            throw new ProviderValidationException("Stripe checkout session is missing " + key + ".");
+            throw new ProviderValidationException(ProviderValidationReason.CHECKOUT_STATE_INVALID, "Stripe checkout session is missing " + key + ".");
         }
         return new PaymentNextAction(PaymentNextActionType.REDIRECT, Map.of("url", url));
     }
@@ -448,7 +452,7 @@ public class StripePaymentProvider implements PaymentProvider, ProviderConfigSup
     private static String requireQueryParam(final ProviderCheckoutContext context, final String name) {
         final List<String> values = context.queryParams() != null ? context.queryParams().get(name) : null;
         if (values == null || values.isEmpty() || isBlank(values.getFirst())) {
-            throw new ProviderValidationException("Stripe checkout callback requires " + name + ".");
+            throw new ProviderValidationException(ProviderValidationReason.CHECKOUT_INVALID, "Stripe checkout callback requires " + name + ".");
         }
         return values.getFirst();
     }
@@ -456,22 +460,22 @@ public class StripePaymentProvider implements PaymentProvider, ProviderConfigSup
     private static String requireAbsoluteUri(final Map<String, Object> source, final String name) {
         final Object value = source != null ? source.get(name) : null;
         if (!(value instanceof String text) || isBlank(text)) {
-            throw new ProviderValidationException("Stripe checkout requires " + name + ".");
+            throw new ProviderValidationException(ProviderValidationReason.CHECKOUT_INVALID, "Stripe checkout requires " + name + ".");
         }
         try {
             final URI uri = new URI(text);
             if (!uri.isAbsolute()) {
-                throw new ProviderValidationException("Stripe checkout " + name + " must be an absolute URL.");
+                throw new ProviderValidationException(ProviderValidationReason.CHECKOUT_INVALID, "Stripe checkout " + name + " must be an absolute URL.");
             }
             return uri.toString();
         } catch (URISyntaxException ex) {
-            throw new ProviderValidationException("Stripe checkout " + name + " must be an absolute URL.", ex);
+            throw new ProviderValidationException(ProviderValidationReason.CHECKOUT_INVALID, "Stripe checkout " + name + " must be an absolute URL.", ex);
         }
     }
 
     private static String requireCurrency(final PurchaseOrder purchaseOrder) {
         if (purchaseOrder == null || isBlank(purchaseOrder.getCurrency())) {
-            throw new ProviderValidationException("Stripe payment requires purchaseOrder.currency.");
+            throw new ProviderValidationException(ProviderValidationReason.PAYMENT_INVALID, "Stripe payment requires purchaseOrder.currency.");
         }
         return purchaseOrder.getCurrency();
     }
@@ -479,8 +483,7 @@ public class StripePaymentProvider implements PaymentProvider, ProviderConfigSup
     private static long requirePositiveGrossAmount(final PurchaseOrder purchaseOrder) {
         if (purchaseOrder == null || purchaseOrder.getGrossAmount() == null
                 || purchaseOrder.getGrossAmount() <= 0) {
-            throw new ProviderValidationException(
-                    "Stripe payment requires a positive purchaseOrder.grossAmount.");
+            throw new ProviderValidationException(ProviderValidationReason.PAYMENT_INVALID, "Stripe payment requires a positive purchaseOrder.grossAmount.");
         }
         return purchaseOrder.getGrossAmount();
     }
@@ -488,7 +491,7 @@ public class StripePaymentProvider implements PaymentProvider, ProviderConfigSup
     private static String requiredConfig(final Map<String, String> config, final String key) {
         final String value = config != null ? config.get(key) : null;
         if (isBlank(value)) {
-            throw new ProviderValidationException("Stripe provider configuration requires " + key + ".");
+            throw new ProviderValidationException(ProviderValidationReason.CONFIG_INVALID, "Stripe provider configuration requires " + key + ".");
         }
         return value;
     }

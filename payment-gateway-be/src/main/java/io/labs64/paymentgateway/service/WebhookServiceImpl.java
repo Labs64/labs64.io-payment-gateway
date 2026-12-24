@@ -47,14 +47,19 @@ public class WebhookServiceImpl implements WebhookService {
     @Override
     @Transactional(noRollbackFor = ProviderExecutionException.class)
     public PaymentWebhookResult processWebhook(final WebhookRequest request) {
-        log.info("Processing webhook from provider={}", request.provider());
-
         final PaymentProvider paymentProvider = providerRegistry.getProvider(request.provider());
+        log.info("Processing webhook from provider={}", paymentProvider.provider());
         if (!(paymentProvider instanceof ProviderWebhookSupport webhookSupport)) {
             throw new ValidationException("Payment provider does not support webhooks: " + request.provider());
         }
 
-        final UUID transactionId = webhookSupport.extractPaymentTransactionId(request);
+        final UUID transactionId;
+        try {
+            transactionId = webhookSupport.extractPaymentTransactionId(request);
+        } catch (io.labs64.paymentgateway.psp.spi.WebhookRejectedException ex) {
+            log.warn("Webhook rejected: provider={}, reason={}", paymentProvider.provider(), ex.reason());
+            throw ex;
+        }
         final PaymentTransactionEntity transaction = paymentTransactionRepository.findById(transactionId)
                 .orElseThrow(() -> new NotFoundException("Payment transaction not found for ID: " + transactionId));
         final PaymentEntity payment = transaction.getPayment();
@@ -65,7 +70,7 @@ public class WebhookServiceImpl implements WebhookService {
         if (isTerminal(transaction.getStatus())) {
             log.info(
                     "Ignoring webhook for terminal payment transaction: provider={}, paymentTransactionId={}, status={}",
-                    request.provider(), transaction.getId(), transaction.getStatus());
+                    paymentProvider.provider(), transaction.getId(), transaction.getStatus());
             return currentResult(request.provider(), transaction);
         }
 
@@ -76,14 +81,21 @@ public class WebhookServiceImpl implements WebhookService {
         final PaymentWebhookResult result;
         try {
             result = webhookSupport.handleWebhook(context);
+        } catch (io.labs64.paymentgateway.psp.spi.WebhookRejectedException ex) {
+            log.warn("Webhook rejected: provider={}, paymentTransactionId={}, reason={}",
+                    paymentProvider.provider(), transaction.getId(), ex.reason());
+            throw ex;
         } catch (ProviderExecutionException ex) {
+            log.warn("Webhook provider execution failed: provider={}, paymentTransactionId={}, failure={}, details={}",
+                    paymentProvider.provider(), transaction.getId(), ex.failure(),
+                    io.labs64.paymentgateway.exception.SafeExceptionDetails.describe(ex));
             transactionService.recordProviderExecutionFailure(transaction, ex.failure());
             throw ex;
         }
         transactionService.applyResult(transaction, result);
 
         log.info("Webhook processed: provider={}, paymentTransactionId={}, status={}",
-                request.provider(), transaction.getId(), result.status());
+                paymentProvider.provider(), transaction.getId(), result.status());
 
         return result;
     }

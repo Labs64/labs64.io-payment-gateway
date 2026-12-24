@@ -117,7 +117,7 @@ public class PaymentProviderServiceImpl implements PaymentProviderService {
         }
 
         final PaymentProviderEntity saved = repository.save(entity);
-        log.info("Payment provider saved for tenantId={}, provider={}, entity={}", tenantId, provider, saved);
+        log.info("Payment provider saved for tenantId={}, provider={}, paymentProviderId={}", tenantId, provider, saved.getId());
 
         return saved;
     }
@@ -140,7 +140,7 @@ public class PaymentProviderServiceImpl implements PaymentProviderService {
         final Map<String, String> config = sanitizeConfig(provider, entity.getConfig());
         entity.setConfig(config);
 
-        log.debug("Update payment provider: {}", entity);
+        log.debug("Updated payment provider for tenantId={}, paymentProviderId={}", tenantId, paymentProviderId);
         return entity;
     }
 

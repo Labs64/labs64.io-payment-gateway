@@ -39,31 +39,31 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(ApiException.class)
     public ResponseEntity<ErrorResponse> handleApiException(final ApiException ex) {
-        log.warn("API error: code={}, message={}", ex.getErrorCode(), ex.toString());
+        log.warn("API error: code={}, status={}, exceptionType={}", ex.getErrorCode(), ex.getStatus().value(), ex.getClass().getName());
         return buildResponse(ex.getStatus(), ex.getErrorCode(), ex.getMessage());
     }
 
     @ExceptionHandler(ProviderValidationException.class)
     public ResponseEntity<ErrorResponse> handleProviderValidationException(final ProviderValidationException ex) {
-        log.warn("Payment provider validation error: {}", ex.toString());
+        log.warn("Payment provider validation error: reason={}", ex.reason());
         return buildResponse(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_ERROR, ex.getMessage());
     }
 
     @ExceptionHandler(WebhookRejectedException.class)
     public ResponseEntity<ErrorResponse> handleWebhookRejectedException(final WebhookRejectedException ex) {
-        log.warn("Provider webhook rejected: {}", ex.toString());
+        log.warn("Provider webhook rejected: reason={}", ex.reason());
         return buildResponse(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_ERROR, ex.getMessage());
     }
 
     @ExceptionHandler(ProviderExecutionException.class)
     public ResponseEntity<ErrorResponse> handleProviderExecutionException(final ProviderExecutionException ex) {
-        log.error("Payment provider execution error", ex);
+        log.error("Payment provider execution error: failure={}, details={}", ex.failure(), SafeExceptionDetails.describe(ex));
         return buildResponse(HttpStatus.BAD_GATEWAY, ErrorCode.PSP_ERROR, providerExecutionMessages.message(ex.failure()));
     }
 
     @ExceptionHandler(ProviderException.class)
     public ResponseEntity<ErrorResponse> handleProviderException(final ProviderException ex) {
-        log.error("Unexpected payment provider error", ex);
+        log.error("Unexpected payment provider error: details={}", SafeExceptionDetails.describe(ex));
         return buildResponse(HttpStatus.BAD_GATEWAY, ErrorCode.PSP_ERROR, providerExecutionMessages.unexpected());
     }
 
@@ -74,7 +74,7 @@ public class GlobalExceptionHandler {
                 ? msg.invalidField(firstError.getField(), firstError.getDefaultMessage())
                 : msg.failed();
 
-        log.warn("Request validation error: {} | ex={}", message, ex.toString());
+        log.warn("Request validation error: constraint={}", firstError != null ? safeConstraint(firstError.getCode()) : "unknown");
         return buildResponse(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_ERROR, message);
     }
 
@@ -85,7 +85,7 @@ public class GlobalExceptionHandler {
                 .map(v -> msg.invalidField(String.valueOf(v.getPropertyPath()), v.getMessage()))
                 .orElse(msg.failed());
 
-        log.warn("Request constraint violation: {} | ex={}", message, ex.toString());
+        log.warn("Request constraint violation");
         return buildResponse(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_ERROR, message);
     }
 
@@ -93,13 +93,13 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ErrorResponse> handleNoResourceFoundException(final NoResourceFoundException ex) {
         final String message = msg.endpointNotFound(ex.getResourcePath());
 
-        log.warn("Endpoint not found: {}", ex.getResourcePath());
+        log.warn("Endpoint not found");
         return buildResponse(HttpStatus.NOT_FOUND, ErrorCode.NOT_FOUND, message);
     }
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ErrorResponse> handleGenericException(final Exception ex) {
-        log.error("Unexpected error", ex);
+        log.error("Unexpected error: details={}", SafeExceptionDetails.describe(ex));
         return buildResponse(HttpStatus.INTERNAL_SERVER_ERROR, ErrorCode.INTERNAL_ERROR,
                 "An unexpected error occurred.");
     }
@@ -113,5 +113,10 @@ public class GlobalExceptionHandler {
         CorrelationContextHolder.get().ifPresent(error::setTraceId);
 
         return ResponseEntity.status(status).body(error);
+    }
+
+    private String safeConstraint(final String code) {
+        return code != null && java.util.Set.of("NotNull", "NotBlank", "NotEmpty", "Size", "Min", "Max",
+                "Positive", "PositiveOrZero", "Pattern", "Email", "Valid").contains(code) ? code : "unknown";
     }
 }

@@ -8,6 +8,7 @@ import java.util.UUID;
 
 import io.labs64.paymentgateway.config.PaymentGatewayProperties.PaymentDefinition;
 import io.labs64.paymentgateway.entity.PaymentProviderEntity;
+import io.labs64.paymentgateway.testsupport.LogCapture;
 import io.labs64.paymentgateway.exception.ConflictException;
 import io.labs64.paymentgateway.exception.NotFoundException;
 import io.labs64.paymentgateway.exception.ValidationException;
@@ -117,7 +118,12 @@ class PaymentProviderServiceImplTest {
         when(paymentProviders.getProvider(PROVIDER)).thenReturn(pspProvider);
         when(repository.save(any(PaymentProviderEntity.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        final PaymentProviderEntity result = service.create(TENANT_ID, input);
+        final PaymentProviderEntity result;
+        try (LogCapture logs = new LogCapture(PaymentProviderServiceImpl.class)) {
+            result = service.create(TENANT_ID, input);
+            assertThat(logs.output()).contains("Payment provider saved").doesNotContain("raw");
+        }
+        assertThat(input.toString()).doesNotContain("raw");
 
         assertThat(result.getTenantId()).isEqualTo(TENANT_ID);
         assertThat(result.getProvider()).isEqualTo(PROVIDER);
@@ -155,10 +161,14 @@ class PaymentProviderServiceImplTest {
         when(paymentDefinitionService.findEnabled(PROVIDER)).thenReturn(Optional.of(definition(PROVIDER)));
         when(paymentProviders.getProvider(PROVIDER)).thenReturn(pspProvider);
 
-        final PaymentProviderEntity result = service.update(TENANT_ID, PAYMENT_PROVIDER_ID, target -> {
-            target.setActive(false);
-            target.getConfig().put("webhookSecret", "raw-secret");
-        });
+        final PaymentProviderEntity result;
+        try (LogCapture logs = new LogCapture(PaymentProviderServiceImpl.class)) {
+            result = service.update(TENANT_ID, PAYMENT_PROVIDER_ID, target -> {
+                target.setActive(false);
+                target.getConfig().put("webhookSecret", "raw-secret");
+            });
+            assertThat(logs.output()).contains("Updated payment provider").doesNotContain("raw-secret", "apiKey");
+        }
 
         assertThat(result.isActive()).isFalse();
         assertThat(result.getConfig())

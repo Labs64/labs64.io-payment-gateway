@@ -1,16 +1,23 @@
 package io.labs64.paymentgateway.exception;
 
 import io.labs64.paymentgateway.message.ProviderExecutionMessages;
+import io.labs64.paymentgateway.testsupport.LogCapture;
 import io.labs64.paymentgateway.message.ValidationMessages;
 import io.labs64.paymentgateway.model.ErrorCode;
 import io.labs64.paymentgateway.model.ErrorResponse;
 import io.labs64.paymentgateway.psp.spi.ProviderException;
 import io.labs64.paymentgateway.psp.spi.ProviderExecutionException;
 import io.labs64.paymentgateway.psp.spi.ProviderValidationException;
+import io.labs64.paymentgateway.psp.spi.ProviderValidationReason;
 import io.labs64.paymentgateway.psp.spi.WebhookRejectedException;
+import io.labs64.paymentgateway.psp.spi.WebhookRejectionReason;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.core.MethodParameter;
+import org.springframework.validation.BeanPropertyBindingResult;
+import org.springframework.validation.FieldError;
+import org.springframework.web.bind.MethodArgumentNotValidException;
 
 import java.util.Objects;
 
@@ -63,6 +70,60 @@ class GlobalExceptionHandlerTest {
 
         assertError(response, HttpStatus.BAD_GATEWAY, ErrorCode.PSP_ERROR,
                 "An unexpected payment provider error occurred.");
+    }
+
+    @Test
+    void providerAndUnexpectedErrorsDoNotLogMessagesOrNestedCauses() {
+        final String secret = "sk_test_sensitive_value";
+        final String email = "billing@example.com";
+        final String address = "123 Example Street";
+        try (LogCapture logs = new LogCapture(GlobalExceptionHandler.class)) {
+            handler.handleProviderExecutionException(new ProviderExecutionException(
+                    io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure.UNAVAILABLE,
+                    secret, new IllegalArgumentException(email + address)));
+            handler.handleProviderValidationException(new ProviderValidationException(secret));
+            handler.handleGenericException(new IllegalStateException(secret, new RuntimeException(email + address)));
+            assertThat(logs.output()).contains("UNAVAILABLE", "IllegalStateException")
+                    .doesNotContain(secret, email, address);
+        }
+    }
+
+    @Test
+    void logsControlledReasonsAndSafeCauseLocations() {
+        final RuntimeException cause = new RuntimeException("billing@example.com");
+        cause.setStackTrace(new StackTraceElement[] {
+                new StackTraceElement("io.labs64.paymentgateway.service.PaymentServiceImpl", "pay", "secret-file", 42),
+                new StackTraceElement("external.Secret", "secret", "secret-file", 99)
+        });
+        try (LogCapture logs = new LogCapture(GlobalExceptionHandler.class)) {
+            handler.handleProviderValidationException(new ProviderValidationException(
+                    ProviderValidationReason.CONFIG_INVALID, "secret-value"));
+            handler.handleWebhookRejectedException(new WebhookRejectedException(
+                    WebhookRejectionReason.SIGNATURE_MISSING, "secret-value"));
+            handler.handleGenericException(new IllegalStateException("secret-value", cause));
+            assertThat(logs.output()).contains("reason=CONFIG_INVALID", "reason=SIGNATURE_MISSING",
+                    "java.lang.IllegalStateException", "causedBy=java.lang.RuntimeException",
+                    "io.labs64.paymentgateway.service.PaymentServiceImpl.pay:42")
+                    .doesNotContain("secret-value", "billing@example.com", "secret-file", "external.Secret");
+        }
+    }
+
+    @Test
+    void validationDoesNotLogRejectedValueOrMessage() throws Exception {
+        final BeanPropertyBindingResult binding = new BeanPropertyBindingResult(new Object(), "payment");
+        binding.addError(new FieldError("payment", "billingInfo.email", "secret@example.com", false,
+                new String[] {"NotBlank"}, null, "secret message"));
+        final MethodParameter parameter = new MethodParameter(GlobalExceptionHandlerTest.class
+                .getDeclaredMethod("validationTarget", String.class), 0);
+        try (LogCapture logs = new LogCapture(GlobalExceptionHandler.class)) {
+            handler.handleValidationException(new MethodArgumentNotValidException(parameter, binding));
+            assertThat(logs.output()).contains("constraint=NotBlank")
+                    .doesNotContain("secret@example.com", "secret message");
+        }
+    }
+
+    private void validationTarget(final String value) {
+        Objects.requireNonNull(value);
     }
 
     private static void assertError(

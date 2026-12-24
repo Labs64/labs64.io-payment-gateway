@@ -65,8 +65,10 @@ public class IdempotencyInterceptor implements HandlerInterceptor {
             return true;
         }
 
-        log.info("Idempotent replay | key={}, method={}, path={}, status={}",
-                idempotencyKey, request.getMethod(), request.getRequestURI(), cachedResponse.get().status());
+        final Object route = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
+        log.info("Idempotent replay | method={}, route={}, tenantId={}, status={}",
+                request.getMethod(), route instanceof String pattern && !pattern.isBlank() ? pattern : "unknown",
+                context.tenantId(), cachedResponse.get().status());
         writeCachedResponse(response, cachedResponse.get());
         return false;
     }
