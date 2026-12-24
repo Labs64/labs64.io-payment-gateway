@@ -6,6 +6,18 @@ spring:
   application:
     name: labs64.io-payment-gateway
 
+  task:
+    execution:
+      # Keep @Async work separate from the scheduler, which is also an Executor.
+      mode: force
+    scheduling:
+      pool:
+        size: ${SCHEDULING_POOL_SIZE:2}
+      thread-name-prefix: payment-worker-
+      shutdown:
+        await-termination: true
+        await-termination-period: ${SCHEDULING_AWAIT_TERMINATION_PERIOD:5s}
+
   # PostgreSQL Configuration
   datasource:
     url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:paymentgateway}
