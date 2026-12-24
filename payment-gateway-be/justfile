@@ -106,9 +106,9 @@ clean:
 
 # Show available dependency, plugin and property updates
 check-updates:
-    mvn versions:display-plugin-updates -Dmaven.version.ignore='(?i).*[.-]?(alpha|beta|RC|M)\d*' -f pom.xml
-    mvn versions:display-property-updates -Dmaven.version.ignore='(?i).*[.-]?(alpha|beta|RC|M)\d*' -f pom.xml
-    mvn versions:display-dependency-updates -DprocessDependencyManagement=false -Dmaven.version.ignore='(?i).*[.-]?(alpha|beta|RC|M)\d*' -f pom.xml
+    mvn versions:display-plugin-updates -Dmaven.version.ignore='(?i).*[.-]?(alpha|beta|RC|M)[.-]?\d*' -f pom.xml
+    mvn versions:display-property-updates -Dmaven.version.ignore='(?i).*[.-]?(alpha|beta|RC|M)[.-]?\d*' -f pom.xml
+    mvn versions:display-dependency-updates -DprocessDependencyManagement=false -Dmaven.version.ignore='(?i).*[.-]?(alpha|beta|RC|M)[.-]?\d*' -f pom.xml
 
 # Build the Docker image and scan it for CVEs with Docker Scout
 scan: docker-build
