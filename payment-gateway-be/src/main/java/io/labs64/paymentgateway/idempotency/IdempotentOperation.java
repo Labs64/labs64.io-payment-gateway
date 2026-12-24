@@ -6,7 +6,9 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * Marks controller endpoints protected by the generic HTTP idempotency layer.
+ * Marks controller endpoints protected by the HTTP idempotency layer.
+ * Methods must be non-final and declared on an explicitly annotated controller.
+ * Form/multipart input and streaming or direct servlet responses are unsupported.
  */
 @Target(ElementType.METHOD)
 @Retention(RetentionPolicy.RUNTIME)

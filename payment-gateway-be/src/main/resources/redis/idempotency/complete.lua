@@ -13,6 +13,11 @@ if executionToken ~= ARGV[2] then
     return 'STALE_OWNER'
 end
 
+local status = redis.call('HGET', KEYS[1], 'status')
+if status ~= 'EXECUTING' and status ~= 'OUTCOME_UNKNOWN' then
+    return 'STALE_OWNER'
+end
+
 redis.call('HSET', KEYS[1],
     'status', 'COMPLETED',
     'responseStatus', ARGV[3],

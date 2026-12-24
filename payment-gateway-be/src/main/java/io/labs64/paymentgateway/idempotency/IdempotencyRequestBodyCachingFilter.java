@@ -3,7 +3,6 @@ package io.labs64.paymentgateway.idempotency;
 import java.io.IOException;
 
 import org.springframework.stereotype.Component;
-import org.springframework.util.StreamUtils;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import jakarta.servlet.FilterChain;
@@ -25,7 +24,8 @@ public class IdempotencyRequestBodyCachingFilter extends OncePerRequestFilter {
             final HttpServletRequest request,
             final HttpServletResponse response,
             final FilterChain filterChain) throws ServletException, IOException {
-        final byte[] body = StreamUtils.copyToByteArray(request.getInputStream());
-        filterChain.doFilter(new CachedBodyHttpServletRequest(request, body), response);
+        // Only the interceptor knows whether the selected handler is idempotent.
+        // Delay reading until then so unrelated endpoints retain streaming behavior.
+        filterChain.doFilter(new CachedBodyHttpServletRequest(request), response);
     }
 }

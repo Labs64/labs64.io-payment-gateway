@@ -42,7 +42,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(PaymentInProgressException.class)
     public ResponseEntity<ErrorResponse> handlePaymentInProgressException(
             final PaymentInProgressException ex, final HttpServletRequest request) {
-        request.setAttribute(IdempotencyResponseBodyAdvice.RETRYABLE_CONFLICT_ATTRIBUTE, true);
+        request.setAttribute(IdempotencyResponseBodyAdvice.RELEASE_IDEMPOTENCY_RECORD_ATTRIBUTE, true);
 
         final ResponseEntity<ErrorResponse> response = buildResponse(ex.getStatus(), ex.getErrorCode(), ex.getMessage());
         return ResponseEntity.status(ex.getStatus()).header("Retry-After", "1")
@@ -52,6 +52,13 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(ApiException.class)
     public ResponseEntity<ErrorResponse> handleApiException(final ApiException ex) {
         log.warn("API error: code={}, status={}, exceptionType={}", ex.getErrorCode(), ex.getStatus().value(), ex.getClass().getName());
+        return buildResponse(ex.getStatus(), ex.getErrorCode(), ex.getMessage());
+    }
+
+    @ExceptionHandler(PreExecutionValidationException.class)
+    public ResponseEntity<ErrorResponse> handlePreExecutionValidationException(
+            final PreExecutionValidationException ex, final HttpServletRequest request) {
+        request.setAttribute(IdempotencyResponseBodyAdvice.RELEASE_IDEMPOTENCY_RECORD_ATTRIBUTE, true);
         return buildResponse(ex.getStatus(), ex.getErrorCode(), ex.getMessage());
     }
 

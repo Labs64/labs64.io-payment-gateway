@@ -17,6 +17,8 @@ import io.labs64.paymentgateway.entity.PaymentProviderEntity;
 import io.labs64.paymentgateway.entity.PaymentTransactionEntity;
 import io.labs64.paymentgateway.exception.NotFoundException;
 import io.labs64.paymentgateway.exception.PaymentInProgressException;
+import io.labs64.paymentgateway.exception.PaymentOutcomeUnknownException;
+import io.labs64.paymentgateway.exception.PreExecutionValidationException;
 import io.labs64.paymentgateway.exception.PaymentNotPayableException;
 import io.labs64.paymentgateway.mapper.PaymentContextMapper;
 import io.labs64.paymentgateway.message.PaymentMessages;
@@ -223,6 +225,30 @@ class PaymentExecutionServiceTest {
     }
 
     @Test
+    void separateRecurringExecutionsCreateSeparateAttempts() {
+        final PaymentEntity payment = payment();
+        payment.setRecurrence(Map.of("type", "DURATION", "expression", "P1M", "timezone", "UTC"));
+        final PaymentTransactionEntity first = transaction(payment);
+        final PaymentTransactionEntity second = transaction(payment);
+        when(paymentRepository.findByIdAndTenantIdForUpdate(payment.getId(), TENANT_ID)).thenReturn(Optional.of(payment));
+        when(paymentDefinitionService.findEnabled(PROVIDER)).thenReturn(Optional.of(definition()));
+        when(providerRegistry.getProvider(PROVIDER)).thenReturn(pspProvider);
+        when(transactionService.create(any(), any())).thenReturn(first, second);
+        when(paymentContextMapper.toContext(any(), any(), any(), any(), any()))
+                .thenReturn(new PaymentContext(null, null, null));
+
+        final PaymentExecutionService.PreparedAttempt firstAttempt = executionService.prepare(
+                TENANT_ID, payment.getId(), PaymentExecutionRequest.empty());
+        executionService.releaseExecution(firstAttempt);
+        final PaymentExecutionService.PreparedAttempt secondAttempt = executionService.prepare(
+                TENANT_ID, payment.getId(), PaymentExecutionRequest.empty());
+
+        assertThat(firstAttempt.transactionId()).isNotEqualTo(secondAttempt.transactionId());
+        verify(paymentTransactionRepository, never())
+                .findFirstByTenantIdAndPaymentIdAndStatusOrderByCreatedAtDesc(any(), any(), any());
+    }
+
+    @Test
     void payCreatesCheckoutSessionForCheckoutProviderAndStoresNextActionOnSession() {
         final PaymentEntity payment = payment();
         final PaymentTransactionEntity transaction = transaction(payment);
@@ -406,7 +432,7 @@ class PaymentExecutionServiceTest {
                 .thenThrow(new ProviderValidationException("Stripe checkout requires returnUrl."));
 
         assertThatThrownBy(() -> service.pay(TENANT_ID, payment.getId(), executionRequest))
-                .isInstanceOf(ProviderValidationException.class)
+                .isInstanceOf(PreExecutionValidationException.class)
                 .hasMessage("Stripe checkout requires returnUrl.");
 
         verify(transactionService, never()).create(any(), any());
@@ -578,7 +604,7 @@ class PaymentExecutionServiceTest {
         });
 
         assertThatThrownBy(() -> service.pay(TENANT_ID, payment.getId()))
-                .isInstanceOf(PaymentInProgressException.class);
+                .isInstanceOf(PaymentOutcomeUnknownException.class);
         verify(transactionService, never()).applyExecutionResult(any(), any(), any());
         verify(transactionService, never()).recordExecutionFailure(any(), any(), any());
     }
