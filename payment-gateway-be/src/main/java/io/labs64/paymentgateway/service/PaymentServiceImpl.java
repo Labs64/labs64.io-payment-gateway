@@ -11,6 +11,7 @@ import io.labs64.paymentgateway.exception.ConflictException;
 import io.labs64.paymentgateway.exception.NotFoundException;
 import io.labs64.paymentgateway.message.PaymentMessages;
 import io.labs64.paymentgateway.model.PaymentStatus;
+import io.labs64.paymentgateway.model.PaymentType;
 import io.labs64.paymentgateway.psp.spi.PaymentExecutionRequest;
 import io.labs64.paymentgateway.psp.spi.PaymentResult;
 import io.labs64.paymentgateway.psp.spi.ProviderExecutionException;
@@ -154,7 +155,7 @@ public class PaymentServiceImpl implements PaymentService {
     }
 
     private void ensureRecurringAllowed(final PaymentEntity payment) {
-        if (!io.labs64.paymentgateway.model.PaymentType.RECURRING.equals(payment.getType())) {
+        if (!PaymentType.RECURRING.equals(payment.getType())) {
             return;
         }
 
@@ -169,7 +170,7 @@ public class PaymentServiceImpl implements PaymentService {
     }
 
     private PaymentProviderEntity getActivePaymentProvider(final String tenantId, final UUID paymentProviderId) {
-        final PaymentProviderEntity paymentProvider = paymentProviderService.get(tenantId, paymentProviderId);
+        final PaymentProviderEntity paymentProvider = paymentProviderService.getForUpdate(tenantId, paymentProviderId);
 
         if (!paymentProvider.isActive()) {
             throw new ConflictException(msg.inactivePaymentProvider(paymentProvider.getProvider()));

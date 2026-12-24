@@ -11,6 +11,9 @@ import io.labs64.paymentgateway.psp.internal.PaymentProviderRegistry;
 import io.labs64.paymentgateway.psp.spi.PaymentNextAction;
 import io.labs64.paymentgateway.psp.spi.PaymentProvider;
 import io.labs64.paymentgateway.psp.spi.PaymentResult;
+import io.labs64.paymentgateway.psp.spi.PaymentTransaction;
+import io.labs64.paymentgateway.psp.spi.PaymentTransactionStatus;
+import io.labs64.paymentgateway.psp.spi.ProviderCheckoutContext;
 import io.labs64.paymentgateway.psp.spi.ProviderCheckoutSupport;
 import io.labs64.paymentgateway.psp.spi.ProviderExecutionException;
 import io.labs64.paymentgateway.psp.spi.ProviderValidationException;
@@ -37,25 +40,44 @@ public class ProviderCheckoutServiceImpl implements ProviderCheckoutService {
         final ProviderCallbackPersistenceService.PreparedCheckout prepared =
                 persistenceService.prepareCheckout(provider, sessionId, queryParams);
 
-        final PaymentResult result;
-        try {
-            result = checkoutSupport(provider).completeCheckout(prepared.context());
-        } catch (ProviderValidationException ex) {
-            log.warn("Payment provider checkout completion rejected: sessionId={}, paymentTransactionId={}, provider={}, message={}",
-                    sessionId, prepared.transaction().transactionId(), provider, ex.getMessage());
+        final ProviderCallbackPersistenceService.ProviderCall call = persistenceService.beginProviderCall(prepared.transaction());
 
-            return fallbackRedirect();
-        } catch (ProviderExecutionException ex) {
-            log.warn("Payment provider checkout completion failed: sessionId={}, paymentTransactionId={}, provider={}, message={}",
-                    sessionId, prepared.transaction().transactionId(), provider, ex.getMessage(), ex);
-            persistenceService.recordFailure(prepared.transaction(), ex.failure());
-
+        if (call.token() == null) {
             return fallbackRedirect();
         }
 
-        persistenceService.applyResult(prepared.transaction(), result);
+        try {
+            final ProviderCheckoutContext old = prepared.context();
+            final PaymentTransaction tx = old.transaction();
+            final ProviderCheckoutContext context = new ProviderCheckoutContext(old.payment(),
+                    new PaymentTransaction(tx.id(), tx.status(), tx.pspData(),
+                            tx.reconciliationRequired() || call.previouslyUncertain()),
+                    old.provider(), old.checkoutSession(), old.queryParams());
 
-        return withCheckoutIdentifiers(redirectFrom(result.nextAction()), prepared.sessionId());
+            final PaymentResult result;
+            try {
+                result = checkoutSupport(provider).completeCheckout(context);
+            } catch (ProviderValidationException ex) {
+                log.warn("Payment provider checkout completion rejected: sessionId={}, paymentTransactionId={}, provider={}, message={}",
+                        sessionId, prepared.transaction().transactionId(), provider, ex.getMessage());
+
+                persistenceService.failProviderCall(prepared.transaction(), call, null, true);
+                return fallbackRedirect();
+            } catch (ProviderExecutionException ex) {
+                log.warn("Payment provider checkout completion failed: sessionId={}, paymentTransactionId={}, provider={}, message={}",
+                        sessionId, prepared.transaction().transactionId(), provider, ex.getMessage(), ex);
+                persistenceService.failProviderCall(prepared.transaction(), call, ex.failure(), false);
+
+                return fallbackRedirect();
+            }
+
+            persistenceService.finishProviderCall(prepared.transaction(), call, result);
+
+            return withCheckoutIdentifiers(redirectFrom(result.nextAction()), prepared.sessionId());
+        } catch (RuntimeException ex) {
+            abandonProviderCall(prepared.transaction(), call, ex);
+            throw ex;
+        }
     }
 
     @Override
@@ -64,28 +86,58 @@ public class ProviderCheckoutServiceImpl implements ProviderCheckoutService {
         final ProviderCallbackPersistenceService.PreparedCheckout prepared =
                 persistenceService.prepareCheckout(provider, sessionId, queryParams);
 
-        final PaymentResult result;
+        final ProviderCallbackPersistenceService.ProviderCall call = persistenceService.beginProviderCall(prepared.transaction());
+
+        if (call.token() == null) {
+            return fallbackRedirect();
+        }
+
         try {
-            result = checkoutSupport(provider).cancelCheckout(prepared.context());
-        } catch (ProviderValidationException ex) {
-            log.warn("Payment provider checkout cancellation rejected: sessionId={}, paymentTransactionId={}, provider={}, message={}",
-                    sessionId, prepared.transaction().transactionId(), provider, ex.getMessage());
+            final ProviderCheckoutContext old = prepared.context();
+            final PaymentTransaction tx = old.transaction();
+            final ProviderCheckoutContext context = new ProviderCheckoutContext(old.payment(),
+                    new PaymentTransaction(tx.id(), tx.status(), tx.pspData(),
+                            tx.reconciliationRequired() || call.previouslyUncertain()),
+                    old.provider(), old.checkoutSession(), old.queryParams());
 
-            return fallbackRedirect();
-        } catch (ProviderExecutionException ex) {
-            log.warn("Payment provider checkout cancellation failed: sessionId={}, paymentTransactionId={}, provider={}, message={}",
-                    sessionId, prepared.transaction().transactionId(), provider, ex.getMessage(), ex);
-            persistenceService.recordFailure(prepared.transaction(), ex.failure());
+            final PaymentResult result;
+            try {
+                result = checkoutSupport(provider).cancelCheckout(context);
+            } catch (ProviderValidationException ex) {
+                log.warn("Payment provider checkout cancellation rejected: sessionId={}, paymentTransactionId={}, provider={}, message={}",
+                        sessionId, prepared.transaction().transactionId(), provider, ex.getMessage());
 
-            return fallbackRedirect();
+                persistenceService.failProviderCall(prepared.transaction(), call, null, true);
+                return fallbackRedirect();
+            } catch (ProviderExecutionException ex) {
+                log.warn("Payment provider checkout cancellation failed: sessionId={}, paymentTransactionId={}, provider={}, message={}",
+                        sessionId, prepared.transaction().transactionId(), provider, ex.getMessage(), ex);
+                persistenceService.failProviderCall(prepared.transaction(), call, ex.failure(), false);
+
+                return fallbackRedirect();
+            }
+
+            // A browser cancellation is navigation, not proof of a PSP state change.
+            if (!PaymentTransactionStatus.PENDING.equals(result.status())) {
+                persistenceService.finishProviderCall(prepared.transaction(), call, result);
+            } else {
+                persistenceService.releaseProviderCall(prepared.transaction(), call);
+            }
+
+            return withCheckoutIdentifiers(redirectFrom(result.nextAction()), prepared.sessionId());
+        } catch (RuntimeException ex) {
+            abandonProviderCall(prepared.transaction(), call, ex);
+            throw ex;
         }
+    }
 
-        // A browser cancellation is navigation, not proof of a PSP state change.
-        if (!io.labs64.paymentgateway.psp.spi.PaymentTransactionStatus.PENDING.equals(result.status())) {
-            persistenceService.applyResult(prepared.transaction(), result);
+    private void abandonProviderCall(final ProviderCallbackPersistenceService.TransactionReference transaction,
+            final ProviderCallbackPersistenceService.ProviderCall call, final RuntimeException original) {
+        try {
+            persistenceService.failProviderCall(transaction, call, null, false);
+        } catch (RuntimeException cleanupFailure) {
+            original.addSuppressed(cleanupFailure);
         }
-
-        return withCheckoutIdentifiers(redirectFrom(result.nextAction()), prepared.sessionId());
     }
 
     private ProviderCheckoutSupport checkoutSupport(final String provider) {

@@ -8,16 +8,13 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
-
 import com.stripe.exception.ApiConnectionException;
 import com.stripe.exception.ApiException;
 import com.stripe.exception.AuthenticationException;
 import com.stripe.exception.PermissionException;
+import io.labs64.paymentgateway.model.PurchaseOrder;
 import io.labs64.paymentgateway.psp.spi.CheckoutPreparationContext;
 import io.labs64.paymentgateway.psp.spi.CheckoutSessionDraft;
-import io.labs64.paymentgateway.model.PurchaseOrder;
 import io.labs64.paymentgateway.psp.spi.Payment;
 import io.labs64.paymentgateway.psp.spi.PaymentExecutionRequest;
 import io.labs64.paymentgateway.psp.spi.PaymentTransaction;
@@ -30,6 +27,8 @@ import io.labs64.paymentgateway.psp.spi.ProviderValidationException;
 import io.labs64.paymentgateway.psp.spi.StatusDetails;
 import io.labs64.paymentgateway.psp.spi.WebhookRejectedException;
 import io.labs64.paymentgateway.psp.spi.WebhookRequest;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.Test;
 
 import static io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure.AUTHENTICATION_FAILED;
@@ -144,7 +143,7 @@ class StripePaymentProviderTest {
         final String payload = payload(transactionId, "paid");
         final WebhookRequest request = request(payload, signature(payload, WEBHOOK_SECRET));
 
-        final PaymentWebhookResult result = provider.handleWebhook(context(transactionId, request));
+        final PaymentWebhookResult result = verifiedWebhook(provider, context(transactionId, request));
 
         assertThat(result.provider()).isEqualTo("stripe");
         assertThat(result.status()).isEqualTo(PaymentTransactionStatus.SUCCESS);
@@ -162,7 +161,7 @@ class StripePaymentProviderTest {
         final String payload = payload(transactionId, "unpaid");
         final WebhookRequest request = request(payload, signature(payload, WEBHOOK_SECRET));
 
-        final PaymentWebhookResult result = provider.handleWebhook(context(transactionId, request));
+        final PaymentWebhookResult result = verifiedWebhook(provider, context(transactionId, request));
 
         assertThat(result.status()).isEqualTo(PaymentTransactionStatus.PENDING);
         assertThat(result.statusDetails().code()).isEqualTo("PROCESSING");
@@ -179,7 +178,7 @@ class StripePaymentProviderTest {
                         Map.of("paymentIntentId", "pi_known", "error", "old refusal")),
                 original.provider(), request);
 
-        final PaymentWebhookResult result = provider.handleWebhook(context);
+        final PaymentWebhookResult result = verifiedWebhook(provider, context);
 
         assertThat(result.pspData()).containsEntry("paymentIntentId", "pi_known")
                 .containsEntry("checkoutSessionId", "cs_test").doesNotContainKey("error");
@@ -190,7 +189,7 @@ class StripePaymentProviderTest {
         final UUID transactionId = UUID.randomUUID();
         final String payload = payload(transactionId, "paid");
 
-        assertThatThrownBy(() -> provider.handleWebhook(
+        assertThatThrownBy(() -> verifiedWebhook(provider,
                 context(transactionId, request(payload, "t=1,v1=invalid"))))
                 .isInstanceOf(WebhookRejectedException.class)
                 .hasMessage("Stripe webhook verification failed.");
@@ -201,7 +200,7 @@ class StripePaymentProviderTest {
         final UUID payloadTransactionId = UUID.randomUUID();
         final String payload = payload(payloadTransactionId, "paid");
 
-        assertThatThrownBy(() -> provider.handleWebhook(context(
+        assertThatThrownBy(() -> verifiedWebhook(provider, context(
                 UUID.randomUUID(),
                 request(payload, signature(payload, WEBHOOK_SECRET)))))
                 .isInstanceOf(WebhookRejectedException.class)
@@ -261,4 +260,10 @@ class StripePaymentProviderTest {
         final byte[] digest = mac.doFinal((timestamp + "." + payload).getBytes(StandardCharsets.UTF_8));
         return "t=" + timestamp + ",v1=" + HexFormat.of().formatHex(digest);
     }
+    private static PaymentWebhookResult verifiedWebhook(
+            final StripePaymentProvider provider, final PaymentWebhookContext context) {
+        provider.verifyWebhook(context);
+        return provider.handleWebhook(context);
+    }
+
 }

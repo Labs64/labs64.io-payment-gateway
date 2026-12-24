@@ -174,18 +174,27 @@ If Stripe CLI remains on `Getting ready`, rerun it with
 
 ### 2.3 Create the tenant Stripe provider
 
-Return to the main demo terminal:
+Return to the main demo terminal, where you generated `PG_TOKEN` in section 1.
+Shell variables are local to a terminal: if you opened a new terminal, rerun
+section 1 there. The block below restores the default local `PG_API` when it
+is missing and stops before prompting for Stripe keys if `PG_TOKEN` is absent.
 
 ```bash
-read -rsp "Stripe sk_test_ secret key: " STRIPE_SECRET_KEY; echo
-read -rsp "Stripe CLI whsec_ signing secret: " STRIPE_WEBHOOK_SECRET; echo
+export PG_API="${PG_API:-http://gateway.localhost/payment-gateway/api/v1}"
+unset STRIPE_PROVIDER_ID STRIPE_PROVIDER_RESPONSE
 
-STRIPE_PROVIDER_RESPONSE="$(
-  curl --fail-with-body --silent --show-error \
-    -X POST "$PG_API/payment-providers" \
-    -H "Authorization: Bearer $PG_TOKEN" \
-    -H "Content-Type: application/json" \
-    --data-binary @- <<JSON
+if [[ -z "${PG_TOKEN:-}" || "$PG_TOKEN" == "null" ]]; then
+  echo "PG_TOKEN is missing. Generate it in section 1 in this terminal." >&2
+else
+  read -rsp "Stripe sk_test_ secret key: " STRIPE_SECRET_KEY; echo
+  read -rsp "Stripe CLI whsec_ signing secret: " STRIPE_WEBHOOK_SECRET; echo
+
+  if STRIPE_PROVIDER_RESPONSE="$(
+    curl --fail-with-body --silent --show-error \
+      -X POST "$PG_API/payment-providers" \
+      -H "Authorization: Bearer $PG_TOKEN" \
+      -H "Content-Type: application/json" \
+      --data-binary @- <<JSON
 {
   "provider": "stripe",
   "active": true,
@@ -197,14 +206,20 @@ STRIPE_PROVIDER_RESPONSE="$(
   }
 }
 JSON
-)"
-
-export STRIPE_PROVIDER_ID="$(
-  jq -r '.id' <<<"$STRIPE_PROVIDER_RESPONSE"
-)"
-
-jq '{id, provider, active, name}' <<<"$STRIPE_PROVIDER_RESPONSE"
-echo "STRIPE_PROVIDER_ID=$STRIPE_PROVIDER_ID"
+)"; then
+    if STRIPE_PROVIDER_ID="$(jq -er '.id | select(type == "string" and length > 0)' <<<"$STRIPE_PROVIDER_RESPONSE")"; then
+      export STRIPE_PROVIDER_ID
+      jq '{id, provider, active, name}' <<<"$STRIPE_PROVIDER_RESPONSE"
+      echo "STRIPE_PROVIDER_ID=$STRIPE_PROVIDER_ID"
+    else
+      unset STRIPE_PROVIDER_ID
+      echo "Provider response has no valid ID; check the Payment Gateway logs." >&2
+    fi
+  else
+    unset STRIPE_PROVIDER_ID
+    echo "Stripe provider creation failed; check PG_API, PG_TOKEN, and the error above." >&2
+  fi
+fi
 ```
 
 Expected: a new provider UUID, `provider: "stripe"`, and `active: true`.
@@ -346,7 +361,7 @@ Expected:
 - transaction status: `SUCCESS`;
 - one-time payment status: `CLOSED`;
 - Stripe event name can remain in `pspData`, while normalized
-   `statusDetails.code` is `SUCCESS`.
+   `statusDetails.code` is `COMPLETED`.
 
 ## 3. PayPal setup
 
@@ -604,6 +619,7 @@ PayPal -> PaymentTransaction.SUCCESS -> Payment.CLOSED
 
 | Symptom | Fast check |
 | --- | --- |
+| `curl: (3) URL using bad/illegal format or missing URL` | Check `printf '%s\n' "$PG_API"`; in the local demo it should be `http://gateway.localhost/payment-gateway/api/v1`. Rerun sections 0 and 1 in the same terminal as the Stripe commands. |
 | HTTP 401 | Regenerate `PG_TOKEN`; mock tokens expire after one hour. |
 | HTTP 403 | Generate the token with all six scopes from section 1. Do not send `X-Auth-*` headers. |
 | Provider creation returns 400 | Check required config names and ensure Stripe values start with `sk_/rk_` and `whsec_`; PayPal environment must be `sandbox` or `live`. |

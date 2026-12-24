@@ -38,6 +38,7 @@ import io.labs64.paymentgateway.psp.spi.ProviderCheckout;
 import io.labs64.paymentgateway.psp.spi.ProviderCheckoutSupport;
 import io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure;
 import io.labs64.paymentgateway.repository.PaymentNextActionRepository;
+import io.labs64.paymentgateway.repository.PaymentProviderRepository;
 import io.labs64.paymentgateway.repository.PaymentRepository;
 import io.labs64.paymentgateway.repository.PaymentTransactionRepository;
 import lombok.RequiredArgsConstructor;
@@ -60,6 +61,7 @@ public class PaymentExecutionService {
     private String executionLeaseDuration = "PT5M";
 
     private final PaymentRepository paymentRepository;
+    private final PaymentProviderRepository paymentProviderRepository;
     private final PaymentTransactionRepository paymentTransactionRepository;
     private final PaymentNextActionRepository nextActionRepository;
     private final CorrelationTraceService correlationTraceService;
@@ -88,8 +90,8 @@ public class PaymentExecutionService {
         final PaymentEntity payment = lockPayment(tenantId, id);
 
         final OffsetDateTime now = paymentRepository.executionTime().atOffset(ZoneOffset.UTC);
-        if (payment.getExecutionToken() != null && payment.getInFlightUntil() != null
-                && payment.getInFlightUntil().isAfter(now)) {
+        if (payment.getLeaseToken() != null && payment.getLeaseExpiresAt() != null
+                && payment.getLeaseExpiresAt().isAfter(now)) {
             throw new PaymentInProgressException(msg.inProgress());
         }
 
@@ -100,7 +102,11 @@ public class PaymentExecutionService {
             throw new IllegalStateException("Payment execution lease duration must be positive.");
         }
 
-        final PaymentProviderEntity config = requirePayableProvider(payment);
+        final PaymentProviderEntity config = paymentProviderRepository
+                .findByTenantIdAndIdForUpdate(tenantId, payment.getPaymentProviderId())
+                .orElseThrow(() -> new PaymentNotPayableException(msg.notPayable(payment.getId())));
+        payment.setPaymentProvider(config);
+        requirePayableProvider(payment);
         final PaymentProvider provider = providerRegistry.getProvider(config.getProvider());
         final CheckoutSessionDraft draft = prepareCheckoutSessionDraft(payment, config, provider, request).orElse(null);
 
@@ -142,7 +148,7 @@ public class PaymentExecutionService {
             final Optional<PaymentNextActionEntity> savedAction = nextActionRepository.findByTransaction_Id(transaction.getId());
 
             if (savedAction.isPresent()) {
-                final var action = savedAction.get();
+                final PaymentNextActionEntity action = savedAction.get();
                 final PaymentNextAction nextAction = new PaymentNextAction(
                         PaymentNextActionType.valueOf(action.getType()), action.getDetails());
 
@@ -151,9 +157,14 @@ public class PaymentExecutionService {
             }
         }
 
+        // The adapter decides whether it can safely continue an existing attempt.
+        context = new PaymentContext(context.payment(), context.transaction(), context.provider(),
+                context.request(), context.checkout(), context.nextAction(), active.isPresent());
+
         final UUID token = UUID.randomUUID();
-        payment.setExecutionToken(token);
-        payment.setInFlightUntil(now.plus(leaseDuration));
+        payment.setLeaseToken(token);
+        payment.setLeaseExpiresAt(now.plus(leaseDuration));
+        transaction.setProviderCallInProgress(true);
 
         // Capture the version that will be committed before invoking the provider.
         paymentTransactionRepository.flush();
@@ -164,12 +175,29 @@ public class PaymentExecutionService {
     @Transactional
     public PayPaymentResponse complete(final PreparedAttempt attempt, final PaymentResult result) {
         final PaymentEntity payment = lockPayment(attempt.tenantId(), attempt.paymentId());
-        requireExecutionOwner(payment, attempt.executionToken());
+        if (!attempt.executionToken().equals(payment.getLeaseToken())) {
+            if (io.labs64.paymentgateway.psp.spi.PaymentTransactionStatus.SUCCESS.equals(result.status())) {
+                final PaymentTransactionEntity current = transactionService.applyResult(findTransaction(attempt), result);
+                current.getPayment().getPaymentProvider().getProvider();
+                return new PayPaymentResponse(current.getPayment(), current, null);
+            }
+            throw new PaymentInProgressException(msg.inProgress());
+        }
 
         final PaymentTransactionEntity transaction = findTransaction(attempt);
-        final PaymentTransitionOutcome outcome = transactionService.applyExecutionResult(transaction, result,
-                attempt.transactionVersion());
+        final boolean previouslyUncertain = attempt.context() != null && attempt.context().transaction() != null
+                && attempt.context().transaction().reconciliationRequired();
+        final boolean unresolved = previouslyUncertain && !result.reconciliationResolved()
+                && result.status() != io.labs64.paymentgateway.psp.spi.PaymentTransactionStatus.SUCCESS;
+        final PaymentTransitionOutcome outcome = unresolved
+                && result.status() == io.labs64.paymentgateway.psp.spi.PaymentTransactionStatus.FAILED
+                ? new PaymentTransitionOutcome(transaction, false)
+                : transactionService.applyExecutionResult(transaction, result, attempt.transactionVersion());
         final PaymentTransactionEntity current = outcome.transaction();
+        if (io.labs64.paymentgateway.model.PaymentTransactionStatus.SUCCESS.equals(current.getStatus())
+                || (outcome.applied() && !unresolved)) {
+            current.setProviderCallInProgress(false);
+        }
         final CheckoutSessionEntity session = isTerminal(current.getStatus()) ? null : checkoutSessionService
                 .findByPaymentTransactionId(attempt.tenantId(), current.getId()).orElse(null);
 
@@ -182,7 +210,7 @@ public class PaymentExecutionService {
         final PaymentNextAction nextAction = outcome.applied()
                 ? result.nextAction()
                 : savedNextAction(current, session);
-                
+
         // Initialize the lazy provider while the transaction is open; response mapping runs after it closes.
         current.getPayment().getPaymentProvider().getProvider();
 
@@ -198,6 +226,9 @@ public class PaymentExecutionService {
         final PaymentTransitionOutcome outcome = transactionService.recordExecutionFailure(
                 transaction, failure, attempt.transactionVersion());
         final PaymentTransactionEntity current = outcome.transaction();
+        if (io.labs64.paymentgateway.model.PaymentTransactionStatus.SUCCESS.equals(current.getStatus())) {
+            current.setProviderCallInProgress(false);
+        }
         clearExecution(payment);
 
         PaymentNextAction nextAction = null;
@@ -216,7 +247,7 @@ public class PaymentExecutionService {
     @Transactional
     public void releaseExecution(final PreparedAttempt attempt) {
         final PaymentEntity payment = lockPayment(attempt.tenantId(), attempt.paymentId());
-        if (attempt.executionToken().equals(payment.getExecutionToken())) {
+        if (attempt.executionToken().equals(payment.getLeaseToken())) {
             clearExecution(payment);
         }
     }
@@ -243,14 +274,14 @@ public class PaymentExecutionService {
     }
 
     private void requireExecutionOwner(final PaymentEntity payment, final UUID token) {
-        if (!token.equals(payment.getExecutionToken())) {
+        if (!token.equals(payment.getLeaseToken())) {
             throw new PaymentInProgressException(msg.inProgress());
         }
     }
 
     private void clearExecution(final PaymentEntity payment) {
-        payment.setExecutionToken(null);
-        payment.setInFlightUntil(null);
+        payment.setLeaseToken(null);
+        payment.setLeaseExpiresAt(null);
     }
 
     private PaymentEntity lockPayment(final String tenantId, final UUID id) {

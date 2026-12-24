@@ -1,5 +1,6 @@
 package io.labs64.paymentgateway.service;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -15,14 +16,19 @@ import io.labs64.paymentgateway.psp.spi.PaymentContext;
 import io.labs64.paymentgateway.psp.spi.PaymentExecutionRequest;
 import io.labs64.paymentgateway.psp.spi.PaymentProvider;
 import io.labs64.paymentgateway.psp.spi.PaymentResult;
+import io.labs64.paymentgateway.psp.spi.PaymentTransactionStatus;
 import io.labs64.paymentgateway.psp.spi.ProviderExecutionException;
 import io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure;
 import io.labs64.paymentgateway.repository.PaymentRepository;
 import io.labs64.paymentgateway.service.filter.PaymentFilter;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
@@ -71,7 +77,7 @@ class PaymentServiceImplTest {
     @Test
     void listPassesNullStatusWhenFilterIsNull() {
         when(paymentRepository.searchByTenantId(TENANT_ID, null, Pageable.unpaged()))
-                .thenReturn(new PageImpl<>(java.util.List.of(payment())));
+                .thenReturn(new PageImpl<>(List.of(payment())));
 
         assertThat(service.list(TENANT_ID, null, Pageable.unpaged()).getContent()).hasSize(1);
 
@@ -81,7 +87,7 @@ class PaymentServiceImplTest {
     @Test
     void listPassesStatusFromFilter() {
         when(paymentRepository.searchByTenantId(TENANT_ID, PaymentStatus.READY, Pageable.unpaged()))
-                .thenReturn(new PageImpl<>(java.util.List.of(payment())));
+                .thenReturn(new PageImpl<>(List.of(payment())));
 
         service.list(TENANT_ID, new PaymentFilter(PaymentStatus.READY), Pageable.unpaged());
 
@@ -95,7 +101,7 @@ class PaymentServiceImplTest {
                 .purchaseOrder(Map.of("grossAmount", 3000L))
                 .build();
         final PaymentProviderEntity paymentProvider = paymentProvider(true);
-        when(paymentProviderService.get(TENANT_ID, PAYMENT_PROVIDER_ID)).thenReturn(paymentProvider);
+        when(paymentProviderService.getForUpdate(TENANT_ID, PAYMENT_PROVIDER_ID)).thenReturn(paymentProvider);
         when(paymentRepository.save(input)).thenReturn(input);
 
         final PaymentEntity result = service.create(TENANT_ID, PAYMENT_PROVIDER_ID, input);
@@ -110,7 +116,7 @@ class PaymentServiceImplTest {
 
     @Test
     void createRejectsInactivePaymentProvider() {
-        when(paymentProviderService.get(TENANT_ID, PAYMENT_PROVIDER_ID)).thenReturn(paymentProvider(false));
+        when(paymentProviderService.getForUpdate(TENANT_ID, PAYMENT_PROVIDER_ID)).thenReturn(paymentProvider(false));
         when(msg.inactivePaymentProvider(PROVIDER)).thenReturn("inactive");
 
         assertThatThrownBy(() -> service.create(TENANT_ID, PAYMENT_PROVIDER_ID, payment()))
@@ -124,7 +130,7 @@ class PaymentServiceImplTest {
         final PaymentEntity input = payment();
         input.setRecurrence(Map.of("type", "DURATION", "expression", "P1M", "timezone", "UTC"));
         final PaymentProviderEntity paymentProvider = paymentProvider(true);
-        when(paymentProviderService.get(TENANT_ID, PAYMENT_PROVIDER_ID)).thenReturn(paymentProvider);
+        when(paymentProviderService.getForUpdate(TENANT_ID, PAYMENT_PROVIDER_ID)).thenReturn(paymentProvider);
         when(paymentDefinitionService.findEnabled(PROVIDER)).thenReturn(Optional.of(definition()));
         when(msg.recurringNotAllowed(PROVIDER)).thenReturn("recurring not allowed");
 
@@ -178,7 +184,7 @@ class PaymentServiceImplTest {
         final PaymentExecutionService.PreparedAttempt attempt = new PaymentExecutionService.PreparedAttempt(
                 TENANT_ID, paymentId, UUID.randomUUID(), 0L, UUID.randomUUID(), provider, context);
         final PaymentResult result = new PaymentResult(PROVIDER,
-                io.labs64.paymentgateway.psp.spi.PaymentTransactionStatus.PENDING, Map.of(), null, null);
+                PaymentTransactionStatus.PENDING, Map.of(), null, null);
         final PayPaymentResponse expected = new PayPaymentResponse(payment(), null, null);
         when(executionService.prepare(TENANT_ID, paymentId, PaymentExecutionRequest.empty())).thenReturn(attempt);
         when(provider.execute(context)).thenReturn(result);
@@ -186,7 +192,7 @@ class PaymentServiceImplTest {
 
         assertThat(service.pay(TENANT_ID, paymentId)).isSameAs(expected);
 
-        final org.mockito.InOrder order = org.mockito.Mockito.inOrder(executionService, provider);
+        final InOrder order = Mockito.inOrder(executionService, provider);
         order.verify(executionService).prepare(TENANT_ID, paymentId, PaymentExecutionRequest.empty());
         order.verify(provider).execute(context);
         order.verify(executionService).complete(attempt, result);
@@ -211,8 +217,8 @@ class PaymentServiceImplTest {
         verify(executionService, never()).complete(any(), any());
     }
 
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     void unexpectedAdapterFailureReleasesOwnLeaseAndPreservesOriginalError(final boolean cleanupFails) {
         final UUID paymentId = UUID.randomUUID();
         final PaymentContext context = new PaymentContext(null, null, null);
@@ -223,7 +229,7 @@ class PaymentServiceImplTest {
         when(executionService.prepare(TENANT_ID, paymentId, PaymentExecutionRequest.empty())).thenReturn(attempt);
         when(provider.execute(context)).thenThrow(original);
         if (cleanupFails) {
-            org.mockito.Mockito.doThrow(cleanupFailure).when(executionService).releaseExecution(attempt);
+            Mockito.doThrow(cleanupFailure).when(executionService).releaseExecution(attempt);
         }
 
         assertThatThrownBy(() -> service.pay(TENANT_ID, paymentId)).isSameAs(original);

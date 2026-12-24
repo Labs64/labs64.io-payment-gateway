@@ -14,6 +14,7 @@ import io.labs64.paymentgateway.psp.spi.CheckoutPreparationContext;
 import io.labs64.paymentgateway.psp.spi.CheckoutSession;
 import io.labs64.paymentgateway.psp.spi.CheckoutSessionDraft;
 import io.labs64.paymentgateway.psp.spi.Payment;
+import io.labs64.paymentgateway.psp.spi.PaymentContext;
 import io.labs64.paymentgateway.psp.spi.PaymentExecutionRequest;
 import io.labs64.paymentgateway.psp.spi.PaymentNextActionType;
 import io.labs64.paymentgateway.psp.spi.PaymentResult;
@@ -25,9 +26,12 @@ import io.labs64.paymentgateway.psp.spi.ProviderCheckoutContext;
 import io.labs64.paymentgateway.psp.spi.ProviderConfig;
 import io.labs64.paymentgateway.psp.spi.ProviderConfigField;
 import io.labs64.paymentgateway.psp.spi.ProviderValidationException;
+import io.labs64.paymentgateway.psp.spi.StatusDetails;
 import io.labs64.paymentgateway.psp.spi.WebhookRejectedException;
 import io.labs64.paymentgateway.psp.spi.WebhookRequest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure.AUTHENTICATION_FAILED;
 import static io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure.UNAVAILABLE;
@@ -136,7 +140,7 @@ class PaypalPaymentProviderTest {
 
     @Test
     void executeRequiresCheckoutSession() {
-        assertThatThrownBy(() -> provider.execute(new io.labs64.paymentgateway.psp.spi.PaymentContext(null, null, null)))
+        assertThatThrownBy(() -> provider.execute(new PaymentContext(null, null, null)))
                 .isInstanceOf(ProviderValidationException.class)
                 .hasMessage("PayPal checkout session is required.");
     }
@@ -242,12 +246,12 @@ class PaypalPaymentProviderTest {
         final WebhookRequest request = webhookRequest(capturePayload(
                 transactionId, "PAYMENT.CAPTURE.COMPLETED", "COMPLETED"));
 
-        final PaymentWebhookResult result = webhookProvider.handleWebhook(webhookContext(transactionId, request));
+        final PaymentWebhookResult result = verifiedWebhook(webhookProvider, webhookContext(transactionId, request));
 
         assertThat(verifiedWebhookId).hasValue("paypal-webhook-id");
         assertThat(result.status()).isEqualTo(PaymentTransactionStatus.SUCCESS);
         assertThat(result.statusDetails()).isEqualTo(
-                new io.labs64.paymentgateway.psp.spi.StatusDetails(
+                new StatusDetails(
                         "COMPLETED", "PayPal webhook mapped to payment status SUCCESS."));
         assertThat(result.pspData())
                 .containsEntry("eventId", "WH-1")
@@ -267,7 +271,7 @@ class PaypalPaymentProviderTest {
                 transactionId,
                 webhookRequest(capturePayload(transactionId, "PAYMENT.CAPTURE.COMPLETED", "COMPLETED")));
 
-        assertThatThrownBy(() -> webhookProvider.handleWebhook(context))
+        assertThatThrownBy(() -> verifiedWebhook(webhookProvider, context))
                 .isInstanceOf(WebhookRejectedException.class)
                 .hasMessage("PayPal webhook verification failed.");
     }
@@ -277,7 +281,7 @@ class PaypalPaymentProviderTest {
         final UUID transactionId = UUID.randomUUID();
         final PaypalPaymentProvider webhookProvider = new PaypalPaymentProvider(CLIENT_FACTORY, (client, webhookId, request) -> { });
 
-        final PaymentWebhookResult result = webhookProvider.handleWebhook(webhookContext(
+        final PaymentWebhookResult result = verifiedWebhook(webhookProvider, webhookContext(
                 transactionId,
                 webhookRequest(capturePayload(transactionId, "PAYMENT.CAPTURE.PENDING", "PENDING"))));
 
@@ -300,15 +304,15 @@ class PaypalPaymentProviderTest {
                         Map.of("orderId", "ORDER-1", "error", "old refusal", "status", "FAILED")),
                 original.provider(), request);
 
-        final PaymentWebhookResult result = webhookProvider.handleWebhook(context);
+        final PaymentWebhookResult result = verifiedWebhook(webhookProvider, context);
 
         assertThat(result.pspData()).containsEntry("orderId", "ORDER-1")
                 .containsEntry("captureId", "CAPTURE-1").containsEntry("captureStatus", "PENDING")
                 .doesNotContainKeys("error", "status");
     }
 
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"payload", "previous", "none"})
+    @ParameterizedTest
+    @ValueSource(strings = {"payload", "previous", "none"})
     void completedOrderWebhookBuildsSnapshotWithOrderAndAvailableCaptureId(final String captureSource) {
         final UUID transactionId = UUID.randomUUID();
         final PaypalPaymentProvider webhookProvider = new PaypalPaymentProvider(CLIENT_FACTORY,
@@ -326,7 +330,7 @@ class PaypalPaymentProviderTest {
         final PaymentWebhookContext context = new PaymentWebhookContext(
                 new PaymentTransaction(transactionId, PaymentTransactionStatus.PENDING, previous), original.provider(), request);
 
-        final PaymentWebhookResult result = webhookProvider.handleWebhook(context);
+        final PaymentWebhookResult result = verifiedWebhook(webhookProvider, context);
 
         assertThat(result.status()).isEqualTo(PaymentTransactionStatus.SUCCESS);
         assertThat(result.pspData()).containsEntry("orderId", "ORDER-COMPLETED").doesNotContainKey("error");
@@ -345,7 +349,7 @@ class PaypalPaymentProviderTest {
         final UUID transactionId = UUID.randomUUID();
         final PaypalPaymentProvider webhookProvider = new PaypalPaymentProvider(CLIENT_FACTORY, (client, webhookId, request) -> { });
 
-        final PaymentWebhookResult result = webhookProvider.handleWebhook(webhookContext(
+        final PaymentWebhookResult result = verifiedWebhook(webhookProvider, webhookContext(
                 transactionId,
                 webhookRequest(capturePayload(transactionId, "PAYMENT.CAPTURE.DENIED", "DENIED"))));
 
@@ -359,7 +363,7 @@ class PaypalPaymentProviderTest {
         final UUID payloadTransactionId = UUID.randomUUID();
         final PaypalPaymentProvider webhookProvider = new PaypalPaymentProvider(CLIENT_FACTORY, (client, webhookId, request) -> { });
 
-        assertThatThrownBy(() -> webhookProvider.handleWebhook(webhookContext(
+        assertThatThrownBy(() -> verifiedWebhook(webhookProvider, webhookContext(
                 restoredTransactionId,
                 webhookRequest(capturePayload(
                         payloadTransactionId, "PAYMENT.CAPTURE.COMPLETED", "COMPLETED")))))
@@ -474,4 +478,10 @@ class PaypalPaymentProviderTest {
                         "returnUrl", "https://checkout.example.com/payment/return",
                         "cancelUrl", "https://checkout.example.com/payment/cancel")));
     }
+    private static PaymentWebhookResult verifiedWebhook(
+            final PaypalPaymentProvider provider, final PaymentWebhookContext context) {
+        provider.verifyWebhook(context);
+        return provider.handleWebhook(context);
+    }
+
 }

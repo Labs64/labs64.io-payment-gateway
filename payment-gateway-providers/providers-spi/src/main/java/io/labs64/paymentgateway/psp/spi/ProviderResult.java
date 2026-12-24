@@ -19,4 +19,7 @@ public interface ProviderResult {
     Map<String, Object> pspData();
 
     StatusDetails statusDetails();
+
+    /** True only when the adapter has established that earlier uncertainty is resolved. */
+    default boolean reconciliationResolved() { return false; }
 }

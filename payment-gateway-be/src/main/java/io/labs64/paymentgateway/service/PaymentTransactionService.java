@@ -5,6 +5,7 @@ import java.util.UUID;
 import java.util.function.Consumer;
 
 import io.labs64.paymentgateway.entity.PaymentTransactionEntity;
+import io.labs64.paymentgateway.model.PaymentTransactionStatus;
 import io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure;
 import io.labs64.paymentgateway.psp.spi.ProviderResult;
 import io.labs64.paymentgateway.service.filter.PaymentTransactionFilter;
@@ -34,6 +35,10 @@ public interface PaymentTransactionService {
      * @throws io.labs64.paymentgateway.exception.NotFoundException when transaction does not exist for the tenant
      */
     PaymentTransactionEntity get(String tenantId, UUID id);
+
+    /** Records an operator-confirmed outcome for a transaction awaiting reconciliation. */
+    PaymentTransactionEntity resolve(String tenantId, UUID id,
+            PaymentTransactionStatus status, String reason, String actor);
 
     /**
      * Lists payment transactions for a tenant using optional filters.

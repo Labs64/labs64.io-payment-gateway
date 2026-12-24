@@ -29,5 +29,8 @@ public enum ProviderExecutionFailure {
      * normalized result, for example a successful response without its required
      * provider object identifier.
      */
-    INVALID_RESPONSE
+    INVALID_RESPONSE,
+
+    /** The outcome cannot safely be retried automatically and requires reconciliation. */
+    RECONCILIATION_REQUIRED
 }
