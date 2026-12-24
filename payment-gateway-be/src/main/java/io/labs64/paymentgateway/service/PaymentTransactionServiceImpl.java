@@ -7,6 +7,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
 
+import io.labs64.paymentgateway.correlation.CorrelationContextHolder;
 import io.labs64.paymentgateway.entity.PaymentEntity;
 import io.labs64.paymentgateway.entity.PaymentTransactionEntity;
 import io.labs64.paymentgateway.exception.ConflictException;
@@ -24,6 +25,7 @@ import io.labs64.paymentgateway.psp.spi.PaymentStatusDetailCodes;
 import io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure;
 import io.labs64.paymentgateway.psp.spi.ProviderResult;
 import io.labs64.paymentgateway.repository.PaymentRepository;
+import io.labs64.paymentgateway.repository.DuplicatePaymentSuccessOutboxRepository;
 import io.labs64.paymentgateway.repository.PaymentTransactionRepository;
 import io.labs64.paymentgateway.service.filter.PaymentTransactionFilter;
 import jakarta.persistence.EntityManager;
@@ -56,6 +58,7 @@ public class PaymentTransactionServiceImpl implements PaymentTransactionService 
     private final PaymentEventPublisher paymentEventPublisher;
     private final CheckoutSessionService checkoutSessionService;
     private final PaymentNextActionService paymentNextActionService;
+    private final DuplicatePaymentSuccessOutboxRepository duplicatePaymentSuccessOutboxRepository;
 
     @Override
     @Transactional(readOnly = true)
@@ -108,6 +111,11 @@ public class PaymentTransactionServiceImpl implements PaymentTransactionService 
         }
 
         final boolean alreadyClosed = PaymentStatus.CLOSED.equals(payment.getStatus());
+        if (PaymentTransactionStatus.SUCCESS.equals(status) && PaymentType.ONE_TIME.equals(payment.getType())) {
+            duplicatePaymentSuccessOutboxRepository.recordDuplicateSuccess(tenantId, paymentId, transaction.getId(),
+                    CorrelationContextHolder.get().orElse(null));
+        }
+
         transaction.setStatus(status);
         transaction.setStatusDetails(StatusDetails.builder()
                 .code(PaymentTransactionStatus.SUCCESS.equals(status) ? "COMPLETED" : "PAYMENT_FAILED")
@@ -363,6 +371,11 @@ public class PaymentTransactionServiceImpl implements PaymentTransactionService 
                 lockedTransaction -> {
                     final PaymentEntity payment = lockedTransaction.getPayment();
                     final boolean alreadyClosed = PaymentStatus.CLOSED.equals(payment.getStatus());
+                    if (PaymentTransactionStatus.SUCCESS.equals(resultStatus)
+                            && PaymentType.ONE_TIME.equals(payment.getType())) {
+                        duplicatePaymentSuccessOutboxRepository.recordDuplicateSuccess(lockedTransaction.getTenantId(),
+                                payment.getId(), lockedTransaction.getId(), CorrelationContextHolder.get().orElse(null));
+                    }
                     lockedTransaction.setStatus(resultStatus);
                     lockedTransaction.setStatusDetails(toStatusDetails(result.statusDetails()));
                     lockedTransaction.setPspData(result.pspData());

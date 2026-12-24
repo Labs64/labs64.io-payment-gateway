@@ -90,6 +90,8 @@ management:
 # Payment Gateway Configuration
 payment-gateway:
   execution-lease-duration: ${PAYMENT_GATEWAY_EXECUTION_LEASE_DURATION:PT5M}
+  incident-delivery-lease: ${PAYMENT_GATEWAY_INCIDENT_DELIVERY_LEASE:PT5M}
+  incident-delivery-max-retries: ${PAYMENT_GATEWAY_INCIDENT_DELIVERY_MAX_RETRIES:-1}
   public-base-url: ${PAYMENT_GATEWAY_PUBLIC_BASE_URL:http://localhost:8080}
   checkout-fallback-redirect-url: ${PAYMENT_GATEWAY_CHECKOUT_FALLBACK_REDIRECT_URL:/}
   payment-definitions:
