@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.util.UUID;
 
 import io.labs64.paymentgateway.correlation.CorrelationContextHolder;
-import org.apache.commons.lang3.StringUtils;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
@@ -30,7 +29,7 @@ public class CorrelationIdFilter extends OncePerRequestFilter {
                                     FilterChain filterChain) throws ServletException, IOException {
         String correlationId = request.getHeader(CORRELATION_ID_HEADER);
 
-        if (StringUtils.isBlank(correlationId)) {
+        if (correlationId == null || !correlationId.matches("[A-Za-z0-9_-]{1,128}")) {
             correlationId = UUID.randomUUID().toString();
         }
 

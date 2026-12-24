@@ -81,8 +81,8 @@ public class IdempotencyServiceImpl implements IdempotencyService {
             }
             case STALE_OWNER -> throw new ConflictException(msg.stillProcessing());
             case COMPLETED -> log.debug(
-                    "Stored idempotency response in Redis | operation={}, tenantId={}, status={}",
-                    context.operation().key(), context.tenantId(), response.status());
+                    "Stored idempotency response in Redis | tenantId={}, status={}",
+                    context.tenantId(), response.status());
         }
     }
 

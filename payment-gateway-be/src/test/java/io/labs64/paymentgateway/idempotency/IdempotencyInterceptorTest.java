@@ -11,6 +11,7 @@ import io.labs64.paymentgateway.service.IdempotencyService;
 import io.labs64.paymentgateway.exception.ValidationException;
 import io.labs64.paymentgateway.exception.UnsupportedIdempotencyContentTypeException;
 import jakarta.servlet.http.HttpServletRequestWrapper;
+import io.labs64.paymentgateway.testsupport.LogCapture;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
@@ -228,6 +229,23 @@ class IdempotencyInterceptorTest {
         verify(service).release(context);
         verify(service, never()).complete(any(), any());
         assertThat(request.getAttribute(IdempotencyInterceptor.REQUEST_CONTEXT_ATTRIBUTE)).isNull();
+    }
+
+    @Test
+    void replayLogsOnlyMatchedRouteAndNeverFallbackUriOrKey() throws Exception {
+        authenticate();
+        final MockHttpServletRequest raw = new MockHttpServletRequest("POST", "/payments/secret-path/pay");
+        raw.addHeader(IdempotencyInterceptor.IDEMPOTENCY_KEY_HEADER, "secret-key");
+        final CachedBodyHttpServletRequest request =
+                new CachedBodyHttpServletRequest(raw, "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        when(service.startOrReplay(any())).thenReturn(Optional.of(new IdempotencyResponse(200, new HttpHeaders(), null)));
+        try (LogCapture logs = new LogCapture(IdempotencyInterceptor.class)) {
+            interceptor.preHandle(request, new MockHttpServletResponse(), new HandlerMethod(new Handler(), "idempotent"));
+            request.setAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE, "/payments/{id}/pay");
+            interceptor.preHandle(request, new MockHttpServletResponse(), new HandlerMethod(new Handler(), "idempotent"));
+            assertThat(logs.output()).contains("route=unknown", "route=/payments/{id}/pay", "tenantId=tenant-a")
+                    .doesNotContain("secret-path", "secret-key");
+        }
     }
 
     private static MockHttpServletRequest request() {

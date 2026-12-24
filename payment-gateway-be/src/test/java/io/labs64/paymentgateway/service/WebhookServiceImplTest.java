@@ -1,5 +1,6 @@
 package io.labs64.paymentgateway.service;
 
+import io.labs64.paymentgateway.testsupport.LogCapture;
 import java.util.Map;
 import java.util.UUID;
 
@@ -20,6 +21,7 @@ import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
@@ -99,6 +101,28 @@ class WebhookServiceImplTest {
         assertThatThrownBy(() -> new WebhookServiceImpl(registry, persistence, events).processWebhook(request))
                 .isInstanceOf(WebhookRejectedException.class);
         verify(events, never()).enqueue(any(), any(), any());
+    }
+
+    @Test
+    void webhookRejectionLogsReasonWithoutBodyOrHeaders() {
+        UUID id = UUID.randomUUID();
+        WebhookRequest request = new WebhookRequest("paypal", "secret-body",
+                Map.of("signature", java.util.List.of("secret-signature")), Map.of());
+        PaymentWebhookContext context = new PaymentWebhookContext(new PaymentTransaction(id, PaymentTransactionStatus.PENDING), null, request);
+        ProviderCallbackPersistenceService.TransactionReference reference = new ProviderCallbackPersistenceService.TransactionReference("tenant", UUID.randomUUID(), id);
+        when(registry.getProvider("paypal")).thenReturn(provider);
+        when(provider.provider()).thenReturn("paypal");
+        when(provider.extractPaymentTransactionId(request)).thenReturn(id);
+        when(persistence.prepareWebhook(id, request)).thenReturn(
+                new ProviderCallbackPersistenceService.PreparedWebhook(reference, context, null));
+        when(provider.verifyWebhook(context)).thenThrow(new WebhookRejectedException(
+                io.labs64.paymentgateway.psp.spi.WebhookRejectionReason.SIGNATURE_INVALID, "secret-body"));
+        try (LogCapture logs = new LogCapture(WebhookServiceImpl.class)) {
+            assertThatThrownBy(() -> new WebhookServiceImpl(registry, persistence, events).processWebhook(request))
+                    .isInstanceOf(WebhookRejectedException.class);
+            assertThat(logs.output()).contains("provider=paypal", "SIGNATURE_INVALID", id.toString())
+                    .doesNotContain("secret-body", "secret-signature");
+        }
     }
 
     interface WebhookProvider extends PaymentProvider, ProviderWebhookSupport { }

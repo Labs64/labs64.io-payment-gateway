@@ -16,11 +16,26 @@ package io.labs64.paymentgateway.psp.spi;
  */
 public class ProviderValidationException extends ProviderException {
 
+    private final ProviderValidationReason reason;
+
     public ProviderValidationException(final String message) {
-        super(message);
+        this(ProviderValidationReason.UNSPECIFIED, message, null);
     }
 
     public ProviderValidationException(final String message, final Throwable cause) {
+        this(ProviderValidationReason.UNSPECIFIED, message, cause);
+    }
+
+    public ProviderValidationException(final ProviderValidationReason reason, final String message) {
+        this(reason, message, null);
+    }
+
+    public ProviderValidationException(final ProviderValidationReason reason, final String message, final Throwable cause) {
         super(message, cause);
+        this.reason = java.util.Objects.requireNonNull(reason, "reason");
+    }
+
+    public ProviderValidationReason reason() {
+        return reason;
     }
 }

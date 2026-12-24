@@ -1,5 +1,6 @@
 package io.labs64.paymentgateway.service;
 
+import io.labs64.paymentgateway.testsupport.LogCapture;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -208,10 +209,13 @@ class PaymentServiceImplTest {
         final PayPaymentResponse expected = new PayPaymentResponse(payment(), null, null);
         when(executionService.prepare(TENANT_ID, paymentId, PaymentExecutionRequest.empty())).thenReturn(attempt);
         when(provider.execute(context)).thenThrow(new ProviderExecutionException(
-                ProviderExecutionFailure.UNAVAILABLE, "Provider unavailable"));
+                ProviderExecutionFailure.UNAVAILABLE, "secret-value", new IllegalArgumentException("billing@example.com")));
         when(executionService.recordFailure(attempt, ProviderExecutionFailure.UNAVAILABLE)).thenReturn(expected);
 
-        assertThat(service.pay(TENANT_ID, paymentId, null)).isSameAs(expected);
+        try (LogCapture logs = new LogCapture(PaymentServiceImpl.class)) {
+            assertThat(service.pay(TENANT_ID, paymentId, null)).isSameAs(expected);
+            assertThat(logs.output()).contains("UNAVAILABLE").doesNotContain("secret-value", "billing@example.com");
+        }
 
         verify(executionService).recordFailure(attempt, ProviderExecutionFailure.UNAVAILABLE);
         verify(executionService, never()).complete(any(), any());

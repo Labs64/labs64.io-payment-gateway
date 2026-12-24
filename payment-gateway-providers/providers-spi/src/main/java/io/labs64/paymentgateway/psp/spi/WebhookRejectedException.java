@@ -12,11 +12,26 @@ package io.labs64.paymentgateway.psp.spi;
  */
 public class WebhookRejectedException extends ProviderException {
 
+    private final WebhookRejectionReason reason;
+
     public WebhookRejectedException(final String message) {
-        super(message);
+        this(WebhookRejectionReason.UNSPECIFIED, message, null);
     }
 
     public WebhookRejectedException(final String message, final Throwable cause) {
+        this(WebhookRejectionReason.UNSPECIFIED, message, cause);
+    }
+
+    public WebhookRejectedException(final WebhookRejectionReason reason, final String message) {
+        this(reason, message, null);
+    }
+
+    public WebhookRejectedException(final WebhookRejectionReason reason, final String message, final Throwable cause) {
         super(message, cause);
+        this.reason = java.util.Objects.requireNonNull(reason, "reason");
+    }
+
+    public WebhookRejectionReason reason() {
+        return reason;
     }
 }
