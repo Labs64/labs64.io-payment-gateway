@@ -17,13 +17,13 @@ default:
 build:
     mvn -f ../pom.xml -pl payment-gateway-be -am clean package -DskipTests
 
-# Compile, run tests, and package
+# Compile, run all tests with a temporary PostgreSQL container, and package
 test:
-    mvn -f ../pom.xml -pl payment-gateway-be -am clean verify
+    bash ./docker/test-postgres.sh
 
 # Run the unit tests only, without integration tests
 unit-test:
-    mvn -f ../pom.xml -pl payment-gateway-be -am test
+    mvn -f ../pom.xml -pl payment-gateway-be -am test -DexcludedGroups=postgres
 
 # ── Docker ───────────────────────────────────────────────────────────
 

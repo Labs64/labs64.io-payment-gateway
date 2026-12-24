@@ -8,6 +8,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
 
+import io.labs64.paymentgateway.correlation.CorrelationContextHolder;
 import io.labs64.paymentgateway.entity.CheckoutSessionEntity;
 import io.labs64.paymentgateway.entity.PaymentEntity;
 import io.labs64.paymentgateway.entity.PaymentTransactionEntity;
@@ -23,6 +24,7 @@ import io.labs64.paymentgateway.model.StatusDetails;
 import io.labs64.paymentgateway.psp.spi.PaymentResult;
 import io.labs64.paymentgateway.psp.spi.PaymentWebhookResult;
 import io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure;
+import io.labs64.paymentgateway.repository.DuplicatePaymentSuccessOutboxRepository;
 import io.labs64.paymentgateway.repository.PaymentRepository;
 import io.labs64.paymentgateway.repository.PaymentTransactionRepository;
 import io.labs64.paymentgateway.service.filter.PaymentTransactionFilter;
@@ -43,6 +45,8 @@ import org.springframework.data.domain.Pageable;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -79,6 +83,9 @@ class PaymentTransactionServiceImplTest {
 
     @Mock
     private PaymentNextActionService paymentNextActionService;
+
+    @Mock
+    private DuplicatePaymentSuccessOutboxRepository duplicatePaymentSuccessOutboxRepository;
 
     @InjectMocks
     private PaymentTransactionServiceImpl service;
@@ -292,6 +299,7 @@ class PaymentTransactionServiceImplTest {
         assertThat(transaction.getPayment().getStatus()).isEqualTo(PaymentStatus.READY);
         verify(paymentEventPublisher).publishFinalized(transaction.getPayment(), transaction);
         verify(paymentEventPublisher, never()).publishClosed(any(), any());
+        verify(duplicatePaymentSuccessOutboxRepository, never()).recordDuplicateSuccess(any(), any(), any(), nullable(String.class));
     }
 
     @Test
@@ -308,6 +316,7 @@ class PaymentTransactionServiceImplTest {
         verify(paymentEventPublisher).publishFinalized(transaction.getPayment(), transaction);
         verify(paymentNextActionService).deleteByTransactionId(transaction.getId());
         verify(paymentEventPublisher, never()).publishClosed(any(), any());
+        verify(duplicatePaymentSuccessOutboxRepository, never()).recordDuplicateSuccess(any(), any(), any(), nullable(String.class));
     }
 
     @Test
@@ -340,6 +349,24 @@ class PaymentTransactionServiceImplTest {
         assertThat(transaction.getPayment().getStatus()).isEqualTo(PaymentStatus.CLOSED);
         verify(paymentEventPublisher).publishFinalized(transaction.getPayment(), transaction);
         verify(paymentEventPublisher).publishClosed(transaction.getPayment(), transaction);
+        verify(duplicatePaymentSuccessOutboxRepository).recordDuplicateSuccess(eq(TENANT_ID), eq(transaction.getPayment().getId()), eq(transaction.getId()), nullable(String.class));
+    }
+
+    @Test
+    void passesCurrentCorrelationIdToDuplicateSuccessOutbox() {
+        final PaymentTransactionEntity transaction = transaction();
+        when(repository.findByIdAndTenantIdForUpdate(transaction.getId(), TENANT_ID))
+                .thenReturn(Optional.of(transaction));
+
+        CorrelationContextHolder.set("request-123");
+        try {
+            service.applyResult(transaction, result(io.labs64.paymentgateway.psp.spi.PaymentTransactionStatus.SUCCESS));
+        } finally {
+            CorrelationContextHolder.clear();
+        }
+
+        verify(duplicatePaymentSuccessOutboxRepository).recordDuplicateSuccess(
+                TENANT_ID, transaction.getPayment().getId(), transaction.getId(), "request-123");
     }
 
     @Test
@@ -564,9 +591,11 @@ class PaymentTransactionServiceImplTest {
         if (status == PaymentTransactionStatus.SUCCESS) {
             assertThat(payment.getStatus()).isEqualTo(PaymentStatus.CLOSED);
             verify(paymentEventPublisher).publishClosed(payment, transaction);
+            verify(duplicatePaymentSuccessOutboxRepository).recordDuplicateSuccess(eq(TENANT_ID), eq(payment.getId()), eq(transaction.getId()), nullable(String.class));
         } else {
             assertThat(payment.getStatus()).isEqualTo(PaymentStatus.READY);
             verify(paymentEventPublisher, never()).publishClosed(any(), any());
+            verify(duplicatePaymentSuccessOutboxRepository, never()).recordDuplicateSuccess(any(), any(), any(), nullable(String.class));
         }
     }
 

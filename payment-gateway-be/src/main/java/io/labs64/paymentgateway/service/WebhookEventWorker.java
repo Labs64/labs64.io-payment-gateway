@@ -2,6 +2,7 @@ package io.labs64.paymentgateway.service;
 
 import java.time.Duration;
 
+import io.labs64.paymentgateway.config.WorkerShutdown;
 import io.labs64.paymentgateway.correlation.CorrelationConstants;
 import io.labs64.paymentgateway.psp.internal.PaymentProviderRegistry;
 import io.labs64.paymentgateway.psp.spi.PaymentProvider;
@@ -29,10 +30,15 @@ public class WebhookEventWorker {
     private final ProviderCallbackPersistenceService persistence;
     private final WebhookEventCompletionService completion;
     private final PaymentProviderRegistry registry;
+    private final WorkerShutdown shutdown;
 
     @Scheduled(fixedDelayString = "${payment-gateway.webhook-worker-delay-ms:1000}")
     public void process() {
         for (int i = 0; i < 20; i++) {
+            if (shutdown.isStopping() || Thread.currentThread().isInterrupted()) {
+                return;
+            }
+
             MDC.remove(CorrelationConstants.MDC_CORRELATION_ID);
             try {
                 final WebhookEventStore.ClaimedEvent event = events.claim();
