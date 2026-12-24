@@ -1,0 +1,12 @@
+services:
+  postgres:
+    image: ${PAYMENT_GATEWAY_PG_TEST_IMAGE:?PostgreSQL image is required}
+    environment:
+      POSTGRES_USER: ${PAYMENT_GATEWAY_PG_TEST_USER:?PostgreSQL test user is required}
+      POSTGRES_PASSWORD: ${PAYMENT_GATEWAY_PG_TEST_PASSWORD:?PostgreSQL test password is required}
+      POSTGRES_DB: ${PAYMENT_GATEWAY_PG_TEST_DATABASE:?PostgreSQL test database is required}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 1s
+      timeout: 5s
+      retries: 60
