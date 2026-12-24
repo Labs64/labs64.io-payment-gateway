@@ -15,7 +15,9 @@ jobs:
       context: ./payment-gateway-be
       mode: release
       version: ${{ github.event.release.tag_name }}
-      build-command: mvn -B -pl payment-gateway-be -am package
+      # This build starts no database, so the tests tagged `postgres` are left to the backend CI,
+      # which runs them against a real one. All other tests gate the release.
+      build-command: mvn -B -DexcludedGroups=postgres -pl payment-gateway-be -am package
     secrets: inherit
 
   # Opens a PR in labs64.io-helm-charts pinning the digest into charts/payment-gateway.
