@@ -7,6 +7,7 @@ import java.util.Locale;
 import java.util.Map;
 
 import io.labs64.paymentgateway.psp.spi.ProviderValidationException;
+import io.labs64.paymentgateway.psp.spi.ProviderValidationReason;
 
 /**
  * Converts gateway minor-unit amounts to the decimal representation required by PayPal.
@@ -58,7 +59,7 @@ final class PaypalMoneyConverter {
     private static ProviderValidationException invalidCurrency(final Exception cause) {
         final String message = "PayPal payment requires a valid ISO-4217 purchaseOrder.currency.";
         return cause == null
-                ? new ProviderValidationException(message)
-                : new ProviderValidationException(message, cause);
+                ? new ProviderValidationException(ProviderValidationReason.PAYMENT_INVALID, message)
+                : new ProviderValidationException(ProviderValidationReason.PAYMENT_INVALID, message, cause);
     }
 }

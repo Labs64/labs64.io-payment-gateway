@@ -79,7 +79,7 @@ public class PaymentController implements PaymentsApi {
     public ResponseEntity<Payment> createPayment(final CreatePaymentRequest request) {
         final String tenantId = AuthContextHolder.require().tenantId();
 
-        log.info("Payment create requested | tenantId={}, request={}", tenantId, request);
+        log.info("Payment create requested | tenantId={}, paymentProviderId={}", tenantId, request.getPaymentProviderId());
 
         final PaymentEntity entity = service.create(tenantId, request.getPaymentProviderId(), paymentMapper.toEntity(request));
         final Payment response = paymentMapper.toDto(entity);

@@ -74,25 +74,31 @@ public class PaymentEntity {
     @Column(name = "lease_expires_at")
     private OffsetDateTime leaseExpiresAt;
 
+    @ToString.Exclude
     @Column(name = "description")
     private String description;
 
+    @ToString.Exclude
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "purchase_order", nullable = false, columnDefinition = "jsonb")
     private Map<String, Object> purchaseOrder;
 
+    @ToString.Exclude
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "billing_info", columnDefinition = "jsonb")
     private Map<String, Object> billingInfo;
 
+    @ToString.Exclude
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "shipping_info", columnDefinition = "jsonb")
     private Map<String, Object> shippingInfo;
 
+    @ToString.Exclude
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "recurrence", columnDefinition = "jsonb")
     private Map<String, Object> recurrence;
 
+    @ToString.Exclude
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "extra", columnDefinition = "jsonb")
     private Map<String, Object> extra;

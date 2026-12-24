@@ -140,6 +140,10 @@ public class PaymentServiceImpl implements PaymentService {
         try {
             result = attempt.provider().execute(attempt.context());
         } catch (ProviderExecutionException ex) {
+            log.warn(
+                    "Payment provider execution failed: paymentId={}, paymentTransactionId={}, provider={}, failure={}, details={}",
+                    attempt.paymentId(), attempt.transactionId(), attempt.provider().provider(), ex.failure(),
+                    io.labs64.paymentgateway.exception.SafeExceptionDetails.describe(ex));
             return executionService.recordFailure(attempt, ex.failure());
         } catch (RuntimeException ex) {
             try {

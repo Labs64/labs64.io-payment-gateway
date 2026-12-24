@@ -1,5 +1,7 @@
 package io.labs64.paymentgateway.service;
 
+import io.labs64.paymentgateway.testsupport.LogCapture;
+
 import java.net.URI;
 import java.time.Instant;
 import java.util.List;
@@ -174,7 +176,11 @@ class ProviderCheckoutServiceImplTest {
                 ProviderExecutionFailure.UNAVAILABLE))
                 .thenReturn(session.getPaymentTransaction());
 
-        final URI redirect = service.complete(PROVIDER, session.getId(), Map.of("token", List.of("paypal-order")));
+        final URI redirect;
+        try (LogCapture logs = new LogCapture(ProviderCheckoutServiceImpl.class)) {
+            redirect = service.complete(PROVIDER, session.getId(), Map.of("token", List.of("paypal-order")));
+            assertThat(logs.output()).contains("UNAVAILABLE").doesNotContain("secret-value", "billing@example.com");
+        }
 
         assertThat(redirect).isEqualTo(FALLBACK_REDIRECT);
         assertThat(transactions.active()).isFalse();
