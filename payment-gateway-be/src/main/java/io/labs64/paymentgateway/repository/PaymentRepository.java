@@ -2,6 +2,8 @@ package io.labs64.paymentgateway.repository;
 
 import java.util.Optional;
 import java.util.UUID;
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.Lock;
 
 import io.labs64.paymentgateway.model.PaymentStatus;
 import org.springframework.data.domain.Page;
@@ -19,6 +21,13 @@ import io.labs64.paymentgateway.entity.PaymentEntity;
 public interface PaymentRepository extends JpaRepository<PaymentEntity, UUID> {
 
     Optional<PaymentEntity> findByIdAndTenantId(UUID id, String tenantId);
+
+    @Query(value = "SELECT clock_timestamp()", nativeQuery = true)
+    java.time.Instant executionTime();
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT p FROM PaymentEntity p WHERE p.id = :id AND p.tenantId = :tenantId")
+    Optional<PaymentEntity> findByIdAndTenantIdForUpdate(@Param("id") UUID id, @Param("tenantId") String tenantId);
 
     @Query("""
             SELECT p

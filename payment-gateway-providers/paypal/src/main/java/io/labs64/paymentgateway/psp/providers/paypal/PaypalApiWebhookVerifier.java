@@ -14,6 +14,8 @@ import com.google.gson.JsonParser;
 import com.paypal.sdk.PaypalServerSdkClient;
 import com.paypal.sdk.exceptions.ApiException;
 import com.paypal.sdk.models.OAuthToken;
+import io.labs64.paymentgateway.psp.spi.ProviderExecutionException;
+import io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure;
 import io.labs64.paymentgateway.psp.spi.WebhookRejectedException;
 import io.labs64.paymentgateway.psp.spi.WebhookRejectionReason;
 import io.labs64.paymentgateway.psp.spi.WebhookRequest;
@@ -26,7 +28,6 @@ final class PaypalApiWebhookVerifier implements PaypalWebhookVerifier {
 
     private static final String VERIFY_PATH = "/v1/notifications/verify-webhook-signature";
     private static final String SUCCESS = "SUCCESS";
-    private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(10);
 
     private static final String AUTH_ALGO = "PAYPAL-AUTH-ALGO";
     private static final String CERT_URL = "PAYPAL-CERT-URL";
@@ -36,14 +37,17 @@ final class PaypalApiWebhookVerifier implements PaypalWebhookVerifier {
 
     private final HttpClient httpClient;
     private final PaypalClientFactory clientFactory;
+    private final Duration requestTimeout;
 
     PaypalApiWebhookVerifier(final PaypalClientFactory clientFactory) {
-        this(HttpClient.newBuilder().connectTimeout(REQUEST_TIMEOUT).build(), clientFactory);
+        this(HttpClient.newBuilder().connectTimeout(Duration.ofMillis(clientFactory.properties().connectTimeoutMs())).build(), clientFactory);
     }
 
     PaypalApiWebhookVerifier(final HttpClient httpClient, final PaypalClientFactory clientFactory) {
         this.httpClient = httpClient;
         this.clientFactory = clientFactory;
+        this.requestTimeout = Duration.ofMillis((long) clientFactory.properties().connectTimeoutMs()
+                + clientFactory.properties().readTimeoutMs());
     }
 
     @Override
@@ -67,7 +71,7 @@ final class PaypalApiWebhookVerifier implements PaypalWebhookVerifier {
         final OAuthToken token = accessToken(client);
         final HttpRequest verificationHttpRequest = HttpRequest.newBuilder()
                 .uri(URI.create(clientFactory.apiBaseUri(client) + VERIFY_PATH))
-                .timeout(REQUEST_TIMEOUT)
+                .timeout(requestTimeout)
                 .header("Authorization", token.getTokenType() + " " + token.getAccessToken())
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
@@ -79,9 +83,13 @@ final class PaypalApiWebhookVerifier implements PaypalWebhookVerifier {
             response = httpClient.send(verificationHttpRequest, HttpResponse.BodyHandlers.ofString());
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
-            throw new WebhookRejectedException(WebhookRejectionReason.VERIFICATION_UNAVAILABLE, "PayPal webhook verification was interrupted.", ex);
+            throw unavailable("PayPal webhook verification was interrupted.", ex);
         } catch (IOException ex) {
-            throw new WebhookRejectedException(WebhookRejectionReason.VERIFICATION_UNAVAILABLE, "PayPal webhook verification request failed.", ex);
+            throw unavailable("PayPal webhook verification request failed.", ex);
+        }
+
+        if (response.statusCode() == 429 || response.statusCode() >= 500) {
+            throw unavailable("PayPal webhook verification service is unavailable.", null);
         }
 
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
@@ -111,11 +119,19 @@ final class PaypalApiWebhookVerifier implements PaypalWebhookVerifier {
                 throw new WebhookRejectedException(WebhookRejectionReason.VERIFICATION_RESPONSE_INVALID, "PayPal webhook verification returned no access token.");
             }
             return token;
-        } catch (ApiException ex) {
-            throw new WebhookRejectedException(reasonForStatus(ex.getResponseCode()), "PayPal webhook verification authentication failed.", ex);
         } catch (IOException ex) {
-            throw new WebhookRejectedException(WebhookRejectionReason.VERIFICATION_UNAVAILABLE, "PayPal webhook verification authentication failed.", ex);
+            throw unavailable("PayPal webhook verification authentication failed.", ex);
+        } catch (ApiException ex) {
+            if (ex.getResponseCode() == 429 || ex.getResponseCode() >= 500) {
+                throw unavailable("PayPal webhook verification authentication failed.", ex);
+            }
+
+            throw new WebhookRejectedException(reasonForStatus(ex.getResponseCode()), "PayPal webhook verification authentication failed.", ex);
         }
+    }
+
+    private static ProviderExecutionException unavailable(final String message, final Throwable cause) {
+        return new ProviderExecutionException(ProviderExecutionFailure.UNAVAILABLE, message, cause);
     }
 
     static WebhookRejectionReason reasonForStatus(final int status) {

@@ -3,6 +3,8 @@ package io.labs64.paymentgateway.repository;
 import java.util.Optional;
 import java.util.UUID;
 
+import io.labs64.paymentgateway.entity.PaymentTransactionEntity;
+import io.labs64.paymentgateway.model.PaymentTransactionStatus;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -11,9 +13,6 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
-import io.labs64.paymentgateway.entity.PaymentTransactionEntity;
-import io.labs64.paymentgateway.model.PaymentTransactionStatus;
-
 /**
  * Repository for {@link PaymentTransactionEntity}.
  * All queries are scoped by tenantId for multi-tenancy.
@@ -21,6 +20,16 @@ import io.labs64.paymentgateway.model.PaymentTransactionStatus;
 public interface PaymentTransactionRepository extends JpaRepository<PaymentTransactionEntity, UUID> {
 
     Optional<PaymentTransactionEntity> findByIdAndTenantId(UUID id, String tenantId);
+
+    @Query("""
+            SELECT CASE WHEN COUNT(t) > 0 THEN true ELSE false END
+            FROM PaymentTransactionEntity t
+            WHERE t.tenantId = :tenantId AND t.payment.paymentProviderId = :providerId
+            """)
+    boolean existsByTenantAndProvider(@Param("tenantId") String tenantId, @Param("providerId") UUID providerId);
+
+    Optional<PaymentTransactionEntity> findFirstByTenantIdAndPaymentIdAndStatusOrderByCreatedAtDesc(
+            String tenantId, UUID paymentId, PaymentTransactionStatus status);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("""

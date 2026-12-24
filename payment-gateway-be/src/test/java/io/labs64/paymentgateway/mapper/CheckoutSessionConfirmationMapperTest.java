@@ -47,6 +47,16 @@ class CheckoutSessionConfirmationMapperTest {
         assertThat(dto.getPaymentTransaction().getStatusDetails()).isEqualTo(new StatusDetails().code("SUCCESS").message("Captured"));
     }
 
+    @Test
+    void confirmationShowsAbandonedProviderCallAsReconciliationRequired() {
+        final CheckoutSessionEntity session = checkoutSession();
+        session.getPaymentTransaction().setStatus(PaymentTransactionStatus.PENDING);
+        session.getPaymentTransaction().setProviderCallInProgress(true);
+        session.getPayment().setLeaseToken(null);
+        assertThat(mapper.toDto(session).getPaymentTransaction().getStatusDetails().getCode())
+                .isEqualTo("RECONCILIATION_REQUIRED");
+    }
+
     private static CheckoutSessionEntity checkoutSession() {
         final PaymentProviderEntity provider = PaymentProviderEntity.builder()
                 .id(UUID.randomUUID())

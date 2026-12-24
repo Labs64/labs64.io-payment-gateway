@@ -16,6 +16,7 @@ public final class PaymentStatusDetailCodes {
     public static final String PROVIDER_UNAVAILABLE = "PROVIDER_UNAVAILABLE";
     public static final String PROVIDER_AUTHENTICATION_FAILED = "PROVIDER_AUTHENTICATION_FAILED";
     public static final String PROVIDER_RESPONSE_INVALID = "PROVIDER_RESPONSE_INVALID";
+    public static final String RECONCILIATION_REQUIRED = "RECONCILIATION_REQUIRED";
     public static final String COMPLETED = "COMPLETED";
     public static final String PAYMENT_FAILED = "PAYMENT_FAILED";
     public static final String DECLINED = "DECLINED";

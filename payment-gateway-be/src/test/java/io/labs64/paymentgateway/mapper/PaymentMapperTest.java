@@ -14,6 +14,7 @@ import io.labs64.paymentgateway.model.BillingInfo;
 import io.labs64.paymentgateway.model.CreatePaymentRequest;
 import io.labs64.paymentgateway.model.OrderItem;
 import io.labs64.paymentgateway.model.Payment;
+import io.labs64.paymentgateway.model.PaymentListResponse;
 import io.labs64.paymentgateway.model.PaymentStatus;
 import io.labs64.paymentgateway.model.PaymentType;
 import io.labs64.paymentgateway.model.PurchaseOrder;
@@ -93,7 +94,7 @@ class PaymentMapperTest {
     void toPageMapsPaymentItems() {
         final PaymentEntity entity = paymentEntity();
 
-        final var response = mapper.toPage(new PageImpl<>(List.of(entity), PageRequest.of(1, 20), 21));
+        final PaymentListResponse response = mapper.toPage(new PageImpl<>(List.of(entity), PageRequest.of(1, 20), 21));
 
         assertThat(response.getItems())
                 .hasSize(1)

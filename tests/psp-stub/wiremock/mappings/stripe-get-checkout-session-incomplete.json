@@ -1,0 +1,26 @@
+{
+  "name": "Stripe - retrieve incomplete Checkout Session",
+  "request": {
+    "method": "GET",
+    "urlPathPattern": "/v1/checkout/sessions/cs_test_psp_stub_incomplete_[0-9a-f-]{36}"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "jsonBody": {
+      "id": "{{request.pathSegments.[3]}}",
+      "object": "checkout.session",
+      "client_reference_id": "{{regexExtract request.path '[0-9a-f-]{36}$'}}",
+      "metadata": {
+        "paymentTransactionId": "{{regexExtract request.path '[0-9a-f-]{36}$'}}"
+      },
+      "payment_status": "unpaid",
+      "status": "open"
+    },
+    "transformers": [
+      "response-template"
+    ]
+  }
+}

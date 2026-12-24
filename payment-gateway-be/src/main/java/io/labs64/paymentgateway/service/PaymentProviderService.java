@@ -37,6 +37,9 @@ public interface PaymentProviderService {
      */
     PaymentProviderEntity get(String tenantId, UUID paymentProviderId);
 
+    /** Locks a provider while a payment is being created. */
+    PaymentProviderEntity getForUpdate(String tenantId, UUID paymentProviderId);
+
     /**
      * Lists tenant payment providers for providers allowed by YAML and optional
      * business filters.

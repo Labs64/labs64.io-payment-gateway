@@ -1,5 +1,7 @@
 package io.labs64.paymentgateway.exception;
 
+import java.util.Objects;
+
 import io.labs64.paymentgateway.message.ProviderExecutionMessages;
 import io.labs64.paymentgateway.testsupport.LogCapture;
 import io.labs64.paymentgateway.message.ValidationMessages;
@@ -7,6 +9,7 @@ import io.labs64.paymentgateway.model.ErrorCode;
 import io.labs64.paymentgateway.model.ErrorResponse;
 import io.labs64.paymentgateway.psp.spi.ProviderException;
 import io.labs64.paymentgateway.psp.spi.ProviderExecutionException;
+import io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure;
 import io.labs64.paymentgateway.psp.spi.ProviderValidationException;
 import io.labs64.paymentgateway.psp.spi.ProviderValidationReason;
 import io.labs64.paymentgateway.psp.spi.WebhookRejectedException;
@@ -14,6 +17,7 @@ import io.labs64.paymentgateway.psp.spi.WebhookRejectionReason;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.core.MethodParameter;
 import org.springframework.validation.BeanPropertyBindingResult;
 import org.springframework.validation.FieldError;
@@ -28,8 +32,17 @@ import static org.mockito.Mockito.when;
 class GlobalExceptionHandlerTest {
 
     private final ProviderExecutionMessages providerExecutionMessages = mock(ProviderExecutionMessages.class);
+    private final ValidationMessages validationMessages = mock(ValidationMessages.class);
     private final GlobalExceptionHandler handler =
-            new GlobalExceptionHandler(mock(ValidationMessages.class), providerExecutionMessages);
+            new GlobalExceptionHandler(validationMessages, providerExecutionMessages);
+
+    @Test
+    void unreadableBodyReturnsValidationErrorWithoutExposingPayload() {
+        when(validationMessages.failed()).thenReturn("Invalid request.");
+        final HttpMessageNotReadableException exception = mock(HttpMessageNotReadableException.class);
+        assertError(handler.handleUnreadableRequest(exception), HttpStatus.BAD_REQUEST,
+                ErrorCode.VALIDATION_ERROR, "Invalid request.");
+    }
 
     @Test
     void providerValidationExceptionReturnsBadRequest() {
@@ -42,11 +55,11 @@ class GlobalExceptionHandlerTest {
     @Test
     void providerExecutionExceptionReturnsBadGateway() {
         when(providerExecutionMessages.message(
-                io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure.UNAVAILABLE))
+                ProviderExecutionFailure.UNAVAILABLE))
                 .thenReturn("The payment provider did not return a definitive payment result.");
         final ResponseEntity<ErrorResponse> response = handler.handleProviderExecutionException(
                 new ProviderExecutionException(
-                        io.labs64.paymentgateway.psp.spi.ProviderExecutionFailure.UNAVAILABLE,
+                        ProviderExecutionFailure.UNAVAILABLE,
                         "Provider request failed."));
 
         assertError(response, HttpStatus.BAD_GATEWAY, ErrorCode.PSP_ERROR,

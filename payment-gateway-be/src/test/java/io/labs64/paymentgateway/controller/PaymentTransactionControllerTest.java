@@ -4,11 +4,14 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
+import io.labs64.authcontext.core.AuthContext;
+import io.labs64.authcontext.core.AuthContextHolder;
 import io.labs64.paymentgateway.entity.PaymentTransactionEntity;
 import io.labs64.paymentgateway.mapper.PaymentTransactionMapper;
 import io.labs64.paymentgateway.model.PaymentTransaction;
 import io.labs64.paymentgateway.model.PaymentTransactionStatus;
 import io.labs64.paymentgateway.model.PaymentTransactionsResponse;
+import io.labs64.paymentgateway.model.ResolvePaymentTransactionRequest;
 import io.labs64.paymentgateway.service.PaymentTransactionService;
 import io.labs64.paymentgateway.service.filter.PaymentTransactionFilter;
 import org.junit.jupiter.api.AfterEach;
@@ -23,8 +26,6 @@ import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import io.labs64.authcontext.core.AuthContext;
-import io.labs64.authcontext.core.AuthContextHolder;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -94,6 +95,20 @@ class PaymentTransactionControllerTest {
         verify(mapper).toDto(entity);
         assertThat(result.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(result.getBody()).isSameAs(dto);
+    }
+
+    @Test
+    void resolveUsesAuthenticatedTenantAndOperator() {
+        final UUID id = UUID.randomUUID();
+        final PaymentTransactionEntity entity = transaction();
+        final PaymentTransaction dto = new PaymentTransaction();
+        final ResolvePaymentTransactionRequest request = new ResolvePaymentTransactionRequest()
+                .status(ResolvePaymentTransactionRequest.StatusEnum.SUCCESS)
+                .reason("Verified in PSP");
+        when(service.resolve(TENANT_ID, id, PaymentTransactionStatus.SUCCESS, "Verified in PSP", "test-user"))
+                .thenReturn(entity);
+        when(mapper.toDto(entity)).thenReturn(dto);
+        assertThat(controller.resolvePaymentTransaction(id, request).getBody()).isSameAs(dto);
     }
 
     private static void authenticate() {

@@ -31,6 +31,7 @@ public interface PaymentContextMapper {
                 : io.labs64.paymentgateway.psp.spi.PaymentType.valueOf(type.name());
     }
 
+    @Mapping(target = "reconciliationRequired", expression = "java(entity.isProviderCallInProgress() || (entity.getStatusDetails() != null && \"RECONCILIATION_REQUIRED\".equals(entity.getStatusDetails().getCode())))")
     PaymentTransaction toPaymentTransaction(PaymentTransactionEntity entity);
 
     default io.labs64.paymentgateway.psp.spi.PaymentTransactionStatus toProviderTransactionStatus(

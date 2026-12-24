@@ -45,7 +45,7 @@ public class CheckoutSessionConfirmationMapper {
         return ConfirmationPaymentTransaction.builder()
                 .id(entity.getId())
                 .status(entity.getStatus())
-                .statusDetails(entity.getStatusDetails())
+                .statusDetails(EffectiveTransactionStatus.details(entity))
                 .createdAt(entity.getCreatedAt())
                 .build();
     }

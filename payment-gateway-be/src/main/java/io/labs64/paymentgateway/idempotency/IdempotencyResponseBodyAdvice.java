@@ -19,6 +19,8 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 public class IdempotencyResponseBodyAdvice implements ResponseBodyAdvice<Object> {
 
+    public static final String RETRYABLE_CONFLICT_ATTRIBUTE = IdempotencyResponseBodyAdvice.class.getName() + ".retryableConflict";
+
     private final IdempotencyService idempotencyService;
     private final HttpServletRequest request;
     private final ObjectMapper objectMapper;
@@ -40,6 +42,11 @@ public class IdempotencyResponseBodyAdvice implements ResponseBodyAdvice<Object>
             final ServerHttpResponse serverHttpResponse) {
         final Object context = request.getAttribute(IdempotencyInterceptor.REQUEST_CONTEXT_ATTRIBUTE);
         if (context instanceof IdempotencyContext idempotencyContext) {
+            if (Boolean.TRUE.equals(request.getAttribute(RETRYABLE_CONFLICT_ATTRIBUTE))) {
+                idempotencyService.release(idempotencyContext);
+                return body;
+            }
+            
             idempotencyService.complete(idempotencyContext, new IdempotencyResponse(
                     status(serverHttpResponse),
                     HttpHeaders.copyOf(serverHttpResponse.getHeaders()),
